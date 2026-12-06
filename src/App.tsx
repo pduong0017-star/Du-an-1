@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Feather, Sparkles, Zap } from 'lucide-react';
+import { Feather, Lock, Sparkles, Zap } from 'lucide-react';
 import { ActionButtons } from './components/ActionButtons';
+import { BreakthroughModal } from './components/BreakthroughModal';
+import { CultivationManualModal } from './components/CultivationManualModal';
+import { EncounterModal } from './components/EncounterModal';
 import { GameHud } from './components/GameHud';
 import { GameModals } from './components/GameModals';
 import { LinhChuTransition } from './components/LinhChuTransition';
@@ -11,7 +14,15 @@ import { VirtualJoystick } from './components/VirtualJoystick';
 import { WorldMapModal } from './components/WorldMapModal';
 import { TopDownXianxiaEngine } from './game/engine';
 import { shouldApplyLandscapeRotation } from './game/rules';
-import type { HudSnapshot, PetKind, PlayableZoneId, SectId, SkillId, UpgradeId } from './game/types';
+import type {
+  HudSnapshot,
+  ManualId,
+  PetKind,
+  PlayableZoneId,
+  SectId,
+  SkillId,
+  UpgradeId,
+} from './game/types';
 import { getZoneConfig } from './game/zoneConfig';
 
 const LANDSCAPE_PREF_KEY = 'kiem_dao_force_landscape_v1';
@@ -65,6 +76,15 @@ export default function App() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(false);
   const [travelState, setTravelState] = useState<TravelOverlayState | null>(null);
   const [ascensionConfirmOpen, setAscensionConfirmOpen] = useState<boolean>(false);
+  const [showBreakthroughModal, setShowBreakthroughModal] = useState<boolean>(false);
+  const [showManualModal, setShowManualModal] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (hud && hud.phase !== 'playing') {
+      setShowBreakthroughModal(false);
+      setShowManualModal(false);
+    }
+  }, [hud?.phase]);
 
   useEffect(() => {
     const updateViewport = () => setViewport(readViewportSize());
@@ -209,9 +229,26 @@ export default function App() {
   const handleTriggerTalisman = () => engineRef.current?.triggerTalisman();
   const handleStartGather = () => engineRef.current?.startGathering();
   const handleMeditate = () => engineRef.current?.toggleMeditate();
-  const handleBreakthrough = () => engineRef.current?.triggerBreakthrough();
+  const handleOpenBreakthrough = () => setShowBreakthroughModal(true);
+  const handleConfirmBreakthrough = (pillsToUse: number) => {
+    setShowBreakthroughModal(false);
+    engineRef.current?.triggerBreakthrough(pillsToUse);
+  };
+  const handleBuyBreakthroughPill = () => engineRef.current?.buyBreakthroughPill();
+  const handleBuyEnvResistPill = () => engineRef.current?.buyEnvResistPill();
+  const handleUseEnvResistPill = () => engineRef.current?.useEnvResistPill();
+  const handleWashSpiritRoot = () => engineRef.current?.washSpiritRoot();
+  const handleEnlightenTuVi = () => engineRef.current?.enlightenQuickTuVi();
+  const handleToggleEquipManual = (id: ManualId) => engineRef.current?.toggleEquipManual(id);
+  const handleExploreRelic = () => engineRef.current?.startExploreRelic();
+  const handleChooseEncounter = (choiceId: string) =>
+    engineRef.current?.chooseEncounterOption(choiceId);
+  const handleEnterSecretRealm = () => engineRef.current?.enterSecretRealm();
+  const handleOpenSecretChest = () => engineRef.current?.openSecretChest();
+  const handleExitSecretRealm = () => engineRef.current?.exitSecretRealm();
   const handleInteractNpc = () => engineRef.current?.interactNearbyNpc();
   const handleOpenShop = () => engineRef.current?.openMerchantShop();
+  const handleOpenManuals = () => setShowManualModal(true);
   const handleOpenWorldMap = () => engineRef.current?.openWorldMap();
   const handleCloseWorldMap = () => engineRef.current?.closeWorldMap();
   const handleClaimQuest = (questId: string) => engineRef.current?.claimQuest(questId);
@@ -290,8 +327,10 @@ export default function App() {
             onToggleCombatMode={handleToggleCombatMode}
             onSendChat={handleSendChat}
             onUsePill={handleUsePill}
+            onUseEnvPill={handleUseEnvResistPill}
             onSwitchPet={handleSwitchPet}
             onOpenShop={handleOpenShop}
+            onOpenManuals={handleOpenManuals}
             onOpenWorldMap={handleOpenWorldMap}
             onToggleLandscape={handleToggleLandscape}
             onToggleFullscreen={handleToggleFullscreen}
@@ -323,19 +362,32 @@ export default function App() {
                   handleToggleFlight();
                 }}
                 className={`touch-btn pointer-events-auto mb-1 flex flex-col items-center justify-center rounded-full w-[46px] h-[46px] sm:w-[52px] sm:h-[52px] border-2 ${
-                  hud.isFlying
-                    ? hud.sectId === 'thunder'
-                      ? 'bg-violet-500/32 border-violet-300 text-violet-100 ring-2 ring-violet-400/50'
-                      : hud.sectId === 'blade'
-                        ? 'bg-rose-500/32 border-orange-300 text-amber-100 ring-2 ring-rose-400/50'
-                        : 'bg-teal-500/32 border-teal-300 text-teal-100 ring-2 ring-teal-300/50'
-                    : 'bg-[#081322]/78 border-amber-400/55 text-amber-200'
+                  !hud.canFly
+                    ? 'bg-[#080d18]/74 border-slate-600/80 text-slate-400'
+                    : hud.isFlying
+                      ? hud.sectId === 'thunder'
+                        ? 'bg-violet-500/32 border-violet-300 text-violet-100 ring-2 ring-violet-400/50'
+                        : hud.sectId === 'blade'
+                          ? 'bg-rose-500/32 border-orange-300 text-amber-100 ring-2 ring-rose-400/50'
+                          : 'bg-teal-500/32 border-teal-300 text-teal-100 ring-2 ring-teal-300/50'
+                      : 'bg-[#081322]/78 border-amber-400/55 text-amber-200'
                 }`}
               >
-                <Feather className="w-4 h-4" />
-                <span className="text-[7.5px] font-bold leading-none mt-0.5 whitespace-nowrap">
-                  {hud.isFlying ? 'Hạ Cánh' : 'Ngự Kiếm'}
-                </span>
+                {!hud.canFly ? (
+                  <>
+                    <Lock className="w-3.5 h-3.5 text-slate-400" />
+                    <span className="text-[7px] font-bold leading-none mt-0.5 whitespace-nowrap">
+                      Trúc Cơ
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <Feather className="w-4 h-4" />
+                    <span className="text-[7.5px] font-bold leading-none mt-0.5 whitespace-nowrap">
+                      {hud.isFlying ? 'Hạ Cánh' : 'Ngự Kiếm'}
+                    </span>
+                  </>
+                )}
               </button>
             </div>
             <ActionButtons
@@ -344,13 +396,17 @@ export default function App() {
               onDash={handleDash}
               onSkill={handleSkill}
               onMeditate={handleMeditate}
-              onBreakthrough={handleBreakthrough}
+              onBreakthrough={handleOpenBreakthrough}
               onInteractNpc={handleInteractNpc}
               onOpenWorldMap={handleOpenWorldMap}
               onTriggerFormation={handleTriggerFormation}
               onTriggerTalisman={handleTriggerTalisman}
               onStartGather={handleStartGather}
               onAscendRitual={handleAscendRitual}
+              onExploreRelic={handleExploreRelic}
+              onEnterSecretRealm={handleEnterSecretRealm}
+              onOpenSecretChest={handleOpenSecretChest}
+              onExitSecretRealm={handleExitSecretRealm}
             />
           </div>
         )}
@@ -363,9 +419,38 @@ export default function App() {
             onClaimQuest={handleClaimQuest}
             onBuyUpgrade={handleBuyUpgrade}
             onBuyPill={handleBuyPill}
+            onBuyBreakthroughPill={handleBuyBreakthroughPill}
+            onBuyEnvResistPill={handleBuyEnvResistPill}
+            onWashSpiritRoot={handleWashSpiritRoot}
+            onEnlightenTuVi={handleEnlightenTuVi}
             onSwitchSect={handleSwitchSect}
             onSwitchPet={handleSwitchPet}
           />
+        )}
+
+        {/* Risky Breakthrough Confirmation Modal (Đan Phá Cảnh + Success Chance + Tâm Ma Warning) */}
+        {hud && hud.phase === 'playing' && showBreakthroughModal && (
+          <BreakthroughModal
+            hud={hud}
+            onConfirm={handleConfirmBreakthrough}
+            onBuyPill={handleBuyBreakthroughPill}
+            onClose={() => setShowBreakthroughModal(false)}
+          />
+        )}
+
+        {/* Cultivation Manuals, Spirit Root, Luck & Realm Privileges Modal */}
+        {hud && hud.phase === 'playing' && showManualModal && (
+          <CultivationManualModal
+            hud={hud}
+            onToggleEquip={handleToggleEquipManual}
+            onUseEnvPill={handleUseEnvResistPill}
+            onClose={() => setShowManualModal(false)}
+          />
+        )}
+
+        {/* Kỳ Ngộ Random Encounter 3-Choice Modal */}
+        {hud && hud.phase === 'playing' && hud.activeEncounter && (
+          <EncounterModal hud={hud} onChoose={handleChooseEncounter} />
         )}
 
         {/* World Map Modal (Hạ Giới 7 Khu Vực & Tiên Giới) */}

@@ -11,6 +11,10 @@ interface NpcModalProps {
   onClaimQuest: (questId: string) => void;
   onBuyUpgrade: (id: UpgradeId) => void;
   onBuyPill: (kind: 'hp' | 'mp') => void;
+  onBuyBreakthroughPill: () => void;
+  onBuyEnvResistPill: () => void;
+  onWashSpiritRoot: () => void;
+  onEnlightenTuVi: () => void;
   onSwitchSect: (sectId: SectId) => void;
   onSwitchPet: (petKind: PetKind) => void;
 }
@@ -27,11 +31,17 @@ export const NpcModal: React.FC<NpcModalProps> = ({
   onClaimQuest,
   onBuyUpgrade,
   onBuyPill,
+  onBuyBreakthroughPill,
+  onBuyEnvResistPill,
+  onWashSpiritRoot,
+  onEnlightenTuVi,
   onSwitchSect,
   onSwitchPet,
 }) => {
   const isElder = hud.activeNpcRole === 'elder';
   const isSectMaster = hud.activeNpcRole === 'sect_master';
+  const washCost = hud.spiritRootWashCount === 0 ? 0 : 20;
+  const enlightenCost = 15;
 
   return (
     <div
@@ -50,14 +60,14 @@ export const NpcModal: React.FC<NpcModalProps> = ({
           <div className="min-w-0">
             <h2 className="font-display text-sm sm:text-lg font-bold text-amber-200 truncate">
               {isSectMaster
-                ? 'Chưởng Môn Truyền Công · Chuyển Đổi Môn Phái'
+                ? 'Chưởng Môn Truyền Công · Đổi Phái & Tẩy Tủy'
                 : isElder
                   ? 'Trưởng Lão Thanh Vân · Nhiệm Vụ'
                   : 'Linh Dược Tiên Cô · Thương Hội'}
             </h2>
             <p className="text-[10px] text-teal-200/80 truncate">
               {isSectMaster
-                ? `Môn phái hiện tại: ${hud.sectName} (${hud.sectShortName}) · Chuyển phái hoàn toàn miễn phí`
+                ? `Môn phái: ${hud.sectName} · Linh Căn: ${hud.spiritRootName} · Linh Thạch: ${hud.spiritStones}`
                 : isElder
                   ? 'Hoàn thành nhiệm vụ tông môn để nhận Tu Vi và Linh Thạch'
                   : `Linh Thạch hiện có: ${hud.spiritStones} · Sát thương +${hud.damageBonusPct}%`}
@@ -131,6 +141,68 @@ export const NpcModal: React.FC<NpcModalProps> = ({
                     </div>
                   );
                 })}
+              </div>
+
+              {/* Tẩy Tủy / Đổi Linh Căn + Bế Quan Lĩnh Ngộ */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div className="rounded-lg border border-amber-400/40 bg-[#12192e] p-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 text-xs font-bold text-amber-200">
+                      <Sparkles className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                      <span className="truncate">Tẩy Tủy · Đổi Linh Căn</span>
+                    </div>
+                    <div className="text-[10px] mt-0.5 truncate">
+                      <span className="font-bold" style={{ color: hud.spiritRootColor }}>
+                        {hud.spiritRootName}
+                      </span>{' '}
+                      <span className="text-slate-400">({hud.spiritRootRarityLabel})</span>
+                    </div>
+                    <div className="text-[9px] text-sky-300">
+                      Khí Vận hiện tại: <strong>{hud.totalLuck}</strong> · Có thể ra Biến Dị Hiếm
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="btn-wash-spirit-root"
+                    disabled={washCost > 0 && hud.spiritStones < washCost}
+                    onClick={onWashSpiritRoot}
+                    className={`touch-btn px-2.5 py-1.5 rounded-md border text-[10px] font-bold shrink-0 ${
+                      washCost === 0 || hud.spiritStones >= washCost
+                        ? 'bg-amber-500/25 border-amber-300 text-amber-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-500'
+                    }`}
+                  >
+                    {washCost === 0 ? 'Tẩy Miễn Phí' : `Tẩy Tủy (${washCost} LT)`}
+                  </button>
+                </div>
+
+                <div className="rounded-lg border border-teal-400/40 bg-[#0b1c29] p-2 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1 text-xs font-bold text-teal-200">
+                      <Zap className="w-3.5 h-3.5 text-teal-300 shrink-0" />
+                      <span className="truncate">Bế Quan Lĩnh Ngộ</span>
+                    </div>
+                    <div className="text-[10px] text-slate-300 mt-0.5">
+                      Nghe Chưởng Môn giảng đạo, nhận ngay <strong className="text-teal-200">+140 Tu Vi</strong>
+                    </div>
+                    <div className="text-[9px] text-slate-400">
+                      Tu Vi: {hud.tuVi}/{hud.tuViRequired || 'Đỉnh'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="btn-enlighten-tuvi"
+                    disabled={hud.spiritStones < enlightenCost}
+                    onClick={onEnlightenTuVi}
+                    className={`touch-btn px-2.5 py-1.5 rounded-md border text-[10px] font-bold shrink-0 ${
+                      hud.spiritStones >= enlightenCost
+                        ? 'bg-teal-500/25 border-teal-300 text-teal-100'
+                        : 'bg-slate-900 border-slate-700 text-slate-500'
+                    }`}
+                  >
+                    Lĩnh Ngộ ({enlightenCost} LT)
+                  </button>
+                </div>
               </div>
 
               {/* Companion Spirit Pet Switcher */}
@@ -225,7 +297,7 @@ export const NpcModal: React.FC<NpcModalProps> = ({
             ))
           ) : (
             <>
-              {/* Pills Section */}
+              {/* Pills Section (4 Alchemy Pills: Hồi Xuân, Tụ Linh, Đan Phá Cảnh, Đan Kháng Môi Trường) */}
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
@@ -276,6 +348,58 @@ export const NpcModal: React.FC<NpcModalProps> = ({
                   </div>
                   <div className="text-[10px] text-slate-300/80 mt-0.5">
                     Hồi 65% MP · Đang có x{hud.mpPills}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="btn-buy-breakthrough-pill"
+                  disabled={hud.spiritStones < hud.breakthroughPillCost}
+                  onClick={onBuyBreakthroughPill}
+                  className={`touch-btn p-2.5 rounded-lg border text-left ${
+                    hud.spiritStones >= hud.breakthroughPillCost
+                      ? 'bg-[#261a08] border-amber-400/70 text-amber-100'
+                      : 'bg-slate-900/80 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className="flex items-center gap-1">
+                      <Zap className="w-3.5 h-3.5 text-amber-300" />
+                      Đan Phá Cảnh
+                    </span>
+                    <span className="font-mono text-amber-300 flex items-center gap-0.5">
+                      <Gem className="w-3 h-3" />
+                      {hud.breakthroughPillCost}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-300/80 mt-0.5">
+                    +25% tỷ lệ Đột Phá · Có x{hud.breakthroughPills}
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  data-testid="btn-buy-env-pill"
+                  disabled={hud.spiritStones < hud.envResistPillCost}
+                  onClick={onBuyEnvResistPill}
+                  className={`touch-btn p-2.5 rounded-lg border text-left ${
+                    hud.spiritStones >= hud.envResistPillCost
+                      ? 'bg-[#0b232c] border-cyan-400/70 text-cyan-100'
+                      : 'bg-slate-900/80 border-slate-700 text-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-bold">
+                    <span className="flex items-center gap-1">
+                      <Shield className="w-3.5 h-3.5 text-cyan-300" />
+                      Đan Kháng Môi Trường
+                    </span>
+                    <span className="font-mono text-amber-300 flex items-center gap-0.5">
+                      <Gem className="w-3 h-3" />
+                      {hud.envResistPillCost}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-300/80 mt-0.5">
+                    90s miễn Tuyệt Địa · Có x{hud.envResistPills}
                   </div>
                 </button>
               </div>

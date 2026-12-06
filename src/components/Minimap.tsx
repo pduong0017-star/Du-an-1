@@ -22,31 +22,40 @@ export const Minimap: React.FC<MinimapProps> = ({
   const isAscensionZone = hud.zoneId === 'dang_tien_dai';
   const isImmortalZone = hud.zoneId === 'nam_thien_tien_vuc';
 
-  const bgClass = isIceZone
-    ? 'bg-[#2a4d6c]/92'
-    : isFireZone
-      ? 'bg-[#5c2714]/92'
-      : isPoisonZone
-        ? 'bg-[#16291e]/92'
-        : isThunderZone
-          ? 'bg-[#211838]/92'
-          : isGhostZone
-            ? 'bg-[#121e28]/92'
-            : isAscensionZone
-              ? 'bg-[#453112]/94'
-              : isImmortalZone
-                ? 'bg-[#0e1435]/95'
-                : 'bg-[#1e4632]/92';
+  const bgClass = hud.inSecretRealm
+    ? 'bg-[#170b2c]/96'
+    : isIceZone
+      ? 'bg-[#2a4d6c]/92'
+      : isFireZone
+        ? 'bg-[#5c2714]/92'
+        : isPoisonZone
+          ? 'bg-[#16291e]/92'
+          : isThunderZone
+            ? 'bg-[#211838]/92'
+            : isGhostZone
+              ? 'bg-[#121e28]/92'
+              : isAscensionZone
+                ? 'bg-[#453112]/94'
+                : isImmortalZone
+                  ? 'bg-[#0e1435]/95'
+                  : 'bg-[#1e4632]/92';
 
   return (
     <div className="pointer-events-auto flex flex-col items-end gap-1 select-none">
       {/* Compact Square Top-Right Minimap */}
       <div
         data-testid="minimap"
-        className={`relative w-[104px] h-[74px] sm:w-[122px] sm:h-[86px] rounded-md overflow-hidden border border-amber-400/55 ${bgClass}`}
+        className={`relative w-[104px] h-[74px] sm:w-[122px] sm:h-[86px] rounded-md overflow-hidden border ${
+          hud.inSecretRealm ? 'border-fuchsia-400/80' : 'border-amber-400/55'
+        } ${bgClass}`}
       >
         {/* Static World Region Landmarks per Zone */}
-        {isIceZone ? (
+        {hud.inSecretRealm ? (
+          <>
+            <div className="absolute inset-2 rounded border border-violet-400/45 bg-violet-950/35" />
+            <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full border border-fuchsia-300/45 bg-fuchsia-500/15" />
+          </>
+        ) : isIceZone ? (
           <>
             {/* West Cloud-Sea & Tuyết Cảng Pier */}
             <div className="absolute inset-y-0 left-0 w-[14%] bg-sky-200/45 border-r border-sky-200/50" />
@@ -363,6 +372,42 @@ export const Minimap: React.FC<MinimapProps> = ({
               />
             );
           }
+          if (dot.kind === 'rift') {
+            return (
+              <span
+                key={`rf_${idx}`}
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-fuchsia-400 border border-white animate-pulse z-20"
+                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+              />
+            );
+          }
+          if (dot.kind === 'relic') {
+            return (
+              <span
+                key={`rl_${idx}`}
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-2 h-2 rotate-45 bg-amber-300 border border-yellow-100 z-10"
+                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+              />
+            );
+          }
+          if (dot.kind === 'chest') {
+            return (
+              <span
+                key={`ch_${idx}`}
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-2 h-2 rounded-[2px] bg-amber-400 border border-yellow-100 z-10"
+                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+              />
+            );
+          }
+          if (dot.kind === 'exit') {
+            return (
+              <span
+                key={`ex_${idx}`}
+                className="absolute -translate-x-1/2 -translate-y-1/2 w-2.5 h-2.5 rounded-full bg-cyan-300 border border-white z-20"
+                style={{ left: `${leftPct}%`, top: `${topPct}%` }}
+              />
+            );
+          }
           if (dot.kind === 'npc') {
             return (
               <span
@@ -383,7 +428,7 @@ export const Minimap: React.FC<MinimapProps> = ({
 
         {/* Region micro-label inside minimap */}
         <div className="absolute inset-x-0 bottom-0 px-1 py-[1px] bg-[#040914]/84 text-[8px] font-bold text-teal-200 truncate text-center">
-          {hud.regionName.split('·')[0].trim()}
+          {hud.inSecretRealm ? 'Bí Cảnh Cổ Tu' : hud.regionName.split('·')[0].trim()}
         </div>
       </div>
 

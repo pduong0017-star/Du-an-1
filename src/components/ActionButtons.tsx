@@ -28,6 +28,10 @@ interface ActionButtonsProps {
   onTriggerTalisman: () => void;
   onStartGather: () => void;
   onAscendRitual: () => void;
+  onExploreRelic: () => void;
+  onEnterSecretRealm: () => void;
+  onOpenSecretChest: () => void;
+  onExitSecretRealm: () => void;
 }
 
 function RadialSweep({ ratio, stroke, size }: { ratio: number; stroke: string; size: number }) {
@@ -92,6 +96,10 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
   onTriggerTalisman,
   onStartGather,
   onAscendRitual,
+  onExploreRelic,
+  onEnterSecretRealm,
+  onOpenSecretChest,
+  onExitSecretRealm,
 }) => {
   const [pressed, setPressed] = useState<string | null>(null);
 
@@ -161,7 +169,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 
   return (
     <div className="pointer-events-none flex flex-col items-end gap-1.5 select-none">
-      {/* Contextual Prompts right above skill cluster: Ascension, Breakthrough, Dock, Descent Portal & NPC Interact */}
+      {/* Contextual Prompts right above skill cluster: Ascension, Breakthrough, Rift, Relic, Secret Realm, Dock, Gather & NPC */}
       <div className="flex flex-wrap items-center justify-end gap-1.5 mb-0.5">
         {hud.inAscensionAltar && !hud.isAscending && (
           <button
@@ -188,7 +196,55 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
           </button>
         )}
 
-        {hud.canBreakthrough && !hud.isTribulation && !hud.isAscending && (
+        {hud.nearRift && !hud.inSecretRealm && !hud.isAscending && (
+          <button
+            type="button"
+            data-testid="btn-enter-rift"
+            onClick={onEnterSecretRealm}
+            className="touch-btn pointer-events-auto flex items-center gap-1.5 min-h-[38px] px-3 py-1 rounded-lg bg-gradient-to-r from-[#230c44]/95 to-[#3a125c]/95 border-2 border-fuchsia-300 text-fuchsia-100 font-display text-xs font-extrabold ring-2 ring-violet-400/55"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+            <span>Tiến Vào Bí Cảnh</span>
+          </button>
+        )}
+
+        {hud.nearSecretChest && hud.inSecretRealm && (
+          <button
+            type="button"
+            data-testid="btn-open-chest"
+            onClick={onOpenSecretChest}
+            className="touch-btn pointer-events-auto flex items-center gap-1.5 min-h-[38px] px-3 py-1 rounded-lg bg-[#2e1e06]/95 border-2 border-amber-300 text-amber-100 font-display text-xs font-bold ring-2 ring-amber-400/45"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-yellow-300 shrink-0" />
+            <span>Mở · {hud.nearSecretChest.name}</span>
+          </button>
+        )}
+
+        {hud.nearSecretExit && hud.inSecretRealm && (
+          <button
+            type="button"
+            data-testid="btn-exit-secret-realm"
+            onClick={onExitSecretRealm}
+            className="touch-btn pointer-events-auto flex items-center gap-1.5 min-h-[38px] px-3 py-1 rounded-lg bg-[#082538]/95 border-2 border-cyan-300 text-cyan-100 font-display text-xs font-bold ring-2 ring-cyan-400/45"
+          >
+            <Compass className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+            <span>Thoát Bí Cảnh</span>
+          </button>
+        )}
+
+        {hud.nearbyRelic && hud.relicProgress <= 0 && !hud.exploringRelicName && !hud.inSecretRealm && (
+          <button
+            type="button"
+            data-testid="btn-explore-relic"
+            onClick={onExploreRelic}
+            className="touch-btn pointer-events-auto flex items-center gap-1.5 min-h-[38px] px-3 py-1 rounded-lg bg-[#26180a]/95 border-2 border-amber-300 text-amber-100 font-display text-xs font-bold ring-2 ring-amber-400/40"
+          >
+            <Compass className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span>Khám Phá · {hud.nearbyRelic.name}</span>
+          </button>
+        )}
+
+        {hud.canBreakthrough && !hud.isTribulation && !hud.isAscending && !hud.heartDemonActive && (
           <button
             type="button"
             data-testid="btn-breakthrough"
@@ -200,7 +256,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
           </button>
         )}
 
-        {(hud.nearDock || hud.nearbyNpc?.role === 'boatman') && (
+        {(hud.nearDock || hud.nearbyNpc?.role === 'boatman') && !hud.inSecretRealm && (
           <button
             type="button"
             data-testid="btn-board-linh-chu"
@@ -212,7 +268,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
           </button>
         )}
 
-        {hud.nearbyResource && hud.gatherProgress <= 0 && (
+        {hud.nearbyResource && hud.gatherProgress <= 0 && !hud.inSecretRealm && (
           <button
             type="button"
             data-testid="btn-gather"
@@ -232,7 +288,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
           </button>
         )}
 
-        {hud.nearbyNpc && hud.nearbyNpc.role !== 'boatman' && (
+        {hud.nearbyNpc && hud.nearbyNpc.role !== 'boatman' && !hud.inSecretRealm && (
           <button
             type="button"
             data-testid="btn-interact-npc"

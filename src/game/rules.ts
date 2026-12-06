@@ -4,16 +4,29 @@ import type {
   Direction4,
   EnemyArchetype,
   EnemyKind,
+  KimDanGrade,
+  ManualId,
   QuestProgress,
   RealmConfig,
   SavedMmorpgData,
   SectId,
   ShopUpgradeView,
   SkillId,
+  SpiritRootId,
   UpgradeId,
   UpgradeLevels,
   Vec2,
 } from './types';
+import {
+  aggregateManualEffects,
+  ALL_MANUAL_IDS,
+  clampLuck,
+  getSpiritRootConfig,
+  KIM_DAN_GRADES,
+  MAX_EQUIPPED_MANUALS,
+  rollSpiritRootAndLuck,
+  SPIRIT_ROOT_LIST,
+} from './cultivationDepth';
 
 export interface SectSkillMeta {
   name: string;
@@ -262,7 +275,7 @@ export const REALMS: RealmConfig[] = [
     auraPrimary: '#38bdf8',
     auraSecondary: '#e0f2fe',
     orbitingSwords: 2,
-    unlockSummary: 'Mở khóa Chiêu 2 Môn Phái & tăng cường Pháp Bảo hộ thể!',
+    unlockSummary: 'Mở khóa Ngự Kiếm Phi Hành, +22% tầm chiêu & Chiêu 2 Môn Phái!',
   },
   {
     level: 2,
@@ -275,7 +288,7 @@ export const REALMS: RealmConfig[] = [
     auraPrimary: '#facc15',
     auraSecondary: '#fef9c3',
     orbitingSwords: 3,
-    unlockSummary: 'Mở khóa Tuyệt Kỹ Lãnh Địa Môn Phái & hào quang Kim Đan!',
+    unlockSummary: 'Định phẩm Kim Đan (tăng chỉ số & cỡ chiêu) + Mở khóa Lãnh Địa Môn Phái!',
   },
   {
     level: 3,
@@ -288,7 +301,7 @@ export const REALMS: RealmConfig[] = [
     auraPrimary: '#c084fc',
     auraSecondary: '#fde047',
     orbitingSwords: 4,
-    unlockSummary: 'Nguyên Anh xuất khiếu · Hào quang Tử Kim & uy lực tăng vọt!',
+    unlockSummary: 'Mở khóa nội tại Nguyên Anh Xuất Khiếu thoát tử 3.5s & tái tạo 40% HP!',
   },
   {
     level: 4,
@@ -301,7 +314,7 @@ export const REALMS: RealmConfig[] = [
     auraPrimary: '#fb7185',
     auraSecondary: '#fef08a',
     orbitingSwords: 5,
-    unlockSummary: 'Đỉnh phong Tu Tiên · Pháp Bảo Viên Mãn!',
+    unlockSummary: 'Mở khóa Pháp Tướng Thiên Địa & Uy Áp Cảnh Giới (làm chậm quái yếu 35%)!',
   },
 ];
 
@@ -332,21 +345,57 @@ export function getUpgradeCost(id: UpgradeId, currentLevel: number): number {
   return Math.round(base * Math.pow(1.55, currentLevel));
 }
 
+export interface DerivedStatsOptions {
+  kimDanGrade?: KimDanGrade | null;
+  spiritRoot?: SpiritRootId;
+  equippedManuals?: ManualId[];
+}
+
 export function getDerivedPlayerStats(
   realmLevel: number,
   upgrades: UpgradeLevels,
-  sectId: SectId = 'sword'
+  sectId: SectId = 'sword',
+  opts?: DerivedStatsOptions
 ) {
   const realm = getRealmConfig(realmLevel);
   const sect = getSectConfig(sectId);
-  const maxHp = Math.round((BASE_MAX_HP + realm.maxHpBonus + upgrades.jade_body * 35) * sect.hpMult);
-  const maxMp = Math.round((BASE_MAX_MP + realm.maxMpBonus + upgrades.qi_meridian * 15) * sect.mpMult);
-  const attackMult = (1 + realm.attackBonusMult + upgrades.flying_sword * 0.16) * sect.attackMult;
-  const mpRegenPerSec = BASE_MP_REGEN * (1 + upgrades.qi_meridian * 0.18);
-  const meditateTuViPerSec = BASE_MEDITATE_TUVI_PER_SEC * (1 + upgrades.qi_meridian * 0.22);
+  const kimDanBonus =
+    opts?.kimDanGrade && realmLevel >= 2 ? KIM_DAN_GRADES[opts.kimDanGrade].statBonusMult : 0;
+  const rootCfg = opts?.spiritRoot ? getSpiritRootConfig(opts.spiritRoot) : null;
+  const manuals = opts?.equippedManuals?.length
+    ? aggregateManualEffects(opts.equippedManuals)
+    : null;
+
+  const hpMult = 1 + kimDanBonus + (rootCfg?.hpMultBonus ?? 0) + (manuals?.maxHpBonus ?? 0);
+  const mpMult = 1 + kimDanBonus * 0.8 + (rootCfg?.mpMultBonus ?? 0);
+  const atkExtra = kimDanBonus + (rootCfg?.attackMultBonus ?? 0) + (manuals?.attackBonus ?? 0);
+
+  const maxHp = Math.round(
+    (BASE_MAX_HP + realm.maxHpBonus + upgrades.jade_body * 35) * sect.hpMult * hpMult
+  );
+  const maxMp = Math.round(
+    (BASE_MAX_MP + realm.maxMpBonus + upgrades.qi_meridian * 15) * sect.mpMult * mpMult
+  );
+  const attackMult =
+    (1 + realm.attackBonusMult + upgrades.flying_sword * 0.16 + atkExtra) * sect.attackMult;
+  const mpRegenPerSec =
+    BASE_MP_REGEN * (1 + upgrades.qi_meridian * 0.18 + (manuals?.mpRegenBonus ?? 0));
+  const meditateTuViPerSec =
+    BASE_MEDITATE_TUVI_PER_SEC *
+    (1 + upgrades.qi_meridian * 0.22 + (manuals?.meditateMultBonus ?? 0)) *
+    (rootCfg?.qiAbsorptionMult ?? 1);
   const critChance = Math.min(
-    0.5,
-    0.1 + sect.critBonus + upgrades.flying_sword * 0.04 + realmLevel * 0.03
+    0.75,
+    0.1 +
+      sect.critBonus +
+      upgrades.flying_sword * 0.04 +
+      realmLevel * 0.03 +
+      (manuals?.critChanceBonus ?? 0)
+  );
+  const critDamageMult = 1.65 + (rootCfg?.critDamageBonus ?? 0) + (manuals?.critDamageBonus ?? 0);
+  const armorReduction = Math.min(
+    0.65,
+    (rootCfg?.armorBonus ?? 0) + (manuals?.armorReduction ?? 0)
   );
   return {
     maxHp,
@@ -355,6 +404,8 @@ export function getDerivedPlayerStats(
     mpRegenPerSec,
     meditateTuViPerSec,
     critChance,
+    critDamageMult,
+    armorReduction,
     orbitingSwords: realm.orbitingSwords,
   };
 }
@@ -1192,12 +1243,13 @@ export function canGatherResource(
 const SAVE_KEY = 'kiem_dao_mmorpg_topdown_v1';
 
 export function createDefaultSave(sectId: SectId = 'sword'): SavedMmorpgData {
+  const rolled = rollSpiritRootAndLuck();
   return {
     sectId,
     petKind: 'azure_dragon',
     realmLevel: 0,
     tuVi: 0,
-    spiritStones: 30,
+    spiritStones: 50,
     hpPills: 3,
     mpPills: 2,
     upgrades: { flying_sword: 0, qi_meridian: 0, jade_body: 0 },
@@ -1205,6 +1257,14 @@ export function createDefaultSave(sectId: SectId = 'sword'): SavedMmorpgData {
     claimedQuestIds: [],
     zoneId: 'thanh_van_chau',
     hasAscended: false,
+    kimDanGrade: null,
+    breakthroughPills: 2,
+    envResistPills: 2,
+    spiritRoot: rolled.spiritRoot,
+    baseLuck: rolled.baseLuck,
+    ownedManuals: ['thanh_tam_phap', 'thuan_anh_bo'],
+    equippedManuals: ['thanh_tam_phap'],
+    spiritRootWashCount: 0,
   };
 }
 
@@ -1228,6 +1288,31 @@ export function loadSavedProgress(): SavedMmorpgData | null {
         ? parsed.zoneId
         : 'thanh_van_chau';
     const def = createDefaultSave(validSect);
+    const validRoot: SpiritRootId =
+      parsed.spiritRoot && SPIRIT_ROOT_LIST.includes(parsed.spiritRoot)
+        ? parsed.spiritRoot
+        : (def.spiritRoot ?? 'kiem');
+    const validGrade: KimDanGrade | null =
+      parsed.kimDanGrade === 'ha' ||
+      parsed.kimDanGrade === 'trung' ||
+      parsed.kimDanGrade === 'thuong' ||
+      parsed.kimDanGrade === 'cuc'
+        ? parsed.kimDanGrade
+        : null;
+    const validOwned = Array.isArray(parsed.ownedManuals)
+      ? Array.from(
+          new Set(parsed.ownedManuals.filter((id): id is ManualId => ALL_MANUAL_IDS.includes(id)))
+        )
+      : (def.ownedManuals ?? ['thanh_tam_phap', 'thuan_anh_bo']);
+    const validEquipped = Array.isArray(parsed.equippedManuals)
+      ? Array.from(
+          new Set(
+            parsed.equippedManuals.filter(
+              (id): id is ManualId => ALL_MANUAL_IDS.includes(id) && validOwned.includes(id)
+            )
+          )
+        ).slice(0, MAX_EQUIPPED_MANUALS)
+      : (def.equippedManuals ?? ['thanh_tam_phap']);
     return {
       sectId: validSect,
       petKind: validPet,
@@ -1245,6 +1330,21 @@ export function loadSavedProgress(): SavedMmorpgData | null {
       claimedQuestIds: Array.isArray(parsed.claimedQuestIds) ? parsed.claimedQuestIds : [],
       zoneId: validZone,
       hasAscended: Boolean(parsed.hasAscended),
+      kimDanGrade: validGrade,
+      breakthroughPills:
+        typeof parsed.breakthroughPills === 'number'
+          ? Math.max(0, parsed.breakthroughPills)
+          : def.breakthroughPills,
+      envResistPills:
+        typeof parsed.envResistPills === 'number'
+          ? Math.max(0, parsed.envResistPills)
+          : def.envResistPills,
+      spiritRoot: validRoot,
+      baseLuck: typeof parsed.baseLuck === 'number' ? clampLuck(parsed.baseLuck) : def.baseLuck,
+      ownedManuals: validOwned.length > 0 ? validOwned : ['thanh_tam_phap'],
+      equippedManuals: validEquipped,
+      spiritRootWashCount:
+        typeof parsed.spiritRootWashCount === 'number' ? Math.max(0, parsed.spiritRootWashCount) : 0,
     };
   } catch {
     return null;

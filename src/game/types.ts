@@ -152,6 +152,35 @@ export type FormationMode = 'tu_linh' | 'tru_tien';
 
 export type UpgradeId = 'flying_sword' | 'qi_meridian' | 'jade_body';
 
+export type KimDanGrade = 'ha' | 'trung' | 'thuong' | 'cuc';
+
+export type SpiritRootId =
+  | 'kim'
+  | 'moc'
+  | 'thuy'
+  | 'hoa'
+  | 'tho'
+  | 'kiem'
+  | 'loi'
+  | 'bang'
+  | 'hon_don';
+
+export type ManualQuality = 'hoang' | 'huyen' | 'dia' | 'thien' | 'tien';
+
+export type ManualId =
+  | 'thanh_tam_phap'
+  | 'bach_thao_linh_kinh'
+  | 'thien_van_quyet'
+  | 'thuan_anh_bo'
+  | 'thi_huyet_tam_kinh'
+  | 'cuong_loi_tam_phap'
+  | 'bat_diet_kim_than'
+  | 'van_kiem_quyet'
+  | 'cuu_chuyen_linh_quyet'
+  | 'thien_sat_kiem_y'
+  | 'thai_co_than_ma_the'
+  | 'hon_don_tien_kinh';
+
 export type AmbientParticleTheme =
   | 'petals'
   | 'bamboo'
@@ -390,7 +419,7 @@ export interface LocalPlayerSyncPayload {
 export interface MinimapDot {
   x: number;
   y: number;
-  kind: 'player' | 'remote' | 'enemy' | 'boss' | 'npc' | 'dock';
+  kind: 'player' | 'remote' | 'enemy' | 'boss' | 'npc' | 'dock' | 'relic' | 'rift' | 'chest' | 'exit';
 }
 
 export interface BossHudSnapshot {
@@ -508,6 +537,62 @@ export interface HudSnapshot {
   bannerTone: 'jade' | 'gold' | 'crimson' | 'violet';
   monstersSlain: number;
   damageBonusPct: number;
+  // --- Pillar 1: Realm Privileges, Kim Đan Grade, Risky Breakthrough, Nguyên Anh, Tâm Ma, Tẩu Hỏa ---
+  canFly: boolean;
+  hasDharmaAvatar: boolean;
+  kimDanGrade: KimDanGrade | null;
+  kimDanGradeName: string | null;
+  breakthroughPills: number;
+  breakthroughPillCost: number;
+  envResistPills: number;
+  envResistPillCost: number;
+  envResistTimer: number;
+  qiDeviationTimer: number;
+  nascentSoulActive: boolean;
+  nascentSoulTimer: number;
+  nascentSoulCooldown: number;
+  heartDemonActive: boolean;
+  // --- Pillar 2: Relics, Kỳ Ngộ Encounters, Spatial Rift Secret Realm & Environmental Hazards ---
+  nearbyRelic: { id: string; name: string; kind: 'ancient_array' | 'hidden_cave' } | null;
+  relicProgress: number;
+  exploringRelicName: string | null;
+  activeRift: { x: number; y: number; timeLeft: number } | null;
+  nearRift: boolean;
+  inSecretRealm: boolean;
+  secretRealmElitesLeft: number;
+  secretRealmChestsLeft: number;
+  nearSecretChest: { id: string; name: string } | null;
+  nearSecretExit: boolean;
+  activeEncounter: {
+    eventId: string;
+    title: string;
+    badge: string;
+    description: string;
+    choices: Array<{
+      id: string;
+      label: string;
+      styleTag: string;
+      riskHint: string;
+      tone: 'righteous' | 'bold' | 'cautious';
+    }>;
+  } | null;
+  activeEnvHazard: {
+    kind: 'han_khi' | 'hoa_doc' | 'chuong_khi';
+    name: string;
+    description: string;
+    vignetteColor: string;
+  } | null;
+  // --- Pillar 3: Spirit Root (Linh Căn), Luck (Khí Vận) & 3-Slot Bí Kíp Manuals ---
+  spiritRoot: SpiritRootId;
+  spiritRootName: string;
+  spiritRootRarityLabel: string;
+  spiritRootColor: string;
+  spiritRootDesc: string;
+  baseLuck: number;
+  totalLuck: number;
+  ownedManuals: ManualId[];
+  equippedManuals: ManualId[];
+  spiritRootWashCount: number;
 }
 
 export interface SavedMmorpgData {
@@ -523,4 +608,12 @@ export interface SavedMmorpgData {
   claimedQuestIds: string[];
   zoneId?: PlayableZoneId;
   hasAscended?: boolean;
+  kimDanGrade?: KimDanGrade | null;
+  breakthroughPills?: number;
+  envResistPills?: number;
+  spiritRoot?: SpiritRootId;
+  baseLuck?: number;
+  ownedManuals?: ManualId[];
+  equippedManuals?: ManualId[];
+  spiritRootWashCount?: number;
 }

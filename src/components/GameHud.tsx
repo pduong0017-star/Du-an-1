@@ -1,5 +1,7 @@
 import React from 'react';
 import {
+  AlertTriangle,
+  BookOpen,
   Droplets,
   Gem,
   Heart,
@@ -8,6 +10,7 @@ import {
   Pause,
   RefreshCw,
   RotateCw,
+  Shield,
   Sparkles,
   Store,
   Volume2,
@@ -24,8 +27,10 @@ interface GameHudProps {
   onToggleCombatMode: () => void;
   onSendChat: (text: string) => void;
   onUsePill: (kind: 'hp' | 'mp') => void;
+  onUseEnvPill: () => void;
   onSwitchPet: (kind: PetKind) => void;
   onOpenShop: () => void;
+  onOpenManuals: () => void;
   onOpenWorldMap: () => void;
   onToggleLandscape: () => void;
   onToggleFullscreen: () => void;
@@ -40,8 +45,10 @@ export const GameHud: React.FC<GameHudProps> = ({
   onToggleCombatMode,
   onSendChat,
   onUsePill,
+  onUseEnvPill,
   onSwitchPet,
   onOpenShop,
+  onOpenManuals,
   onOpenWorldMap,
   onToggleLandscape,
   onToggleFullscreen,
@@ -73,11 +80,22 @@ export const GameHud: React.FC<GameHudProps> = ({
         paddingRight: 'max(0.5rem, env(safe-area-inset-right))',
       }}
     >
+      {/* Environmental Hazard Screen-Edge Vignette (no backdrop-filter) */}
+      {hud.activeEnvHazard && (
+        <div
+          data-testid="env-hazard-vignette"
+          className="pointer-events-none fixed inset-0 z-0"
+          style={{
+            background: `radial-gradient(circle at center, transparent 48%, ${hud.activeEnvHazard.vignetteColor} 100%)`,
+          }}
+        />
+      )}
+
       {/* TOP BAR: Left (Vitals + Chat) | Center (Boss HP / Banner) | Right (Minimap + PvP + Controls) */}
-      <div className="flex items-start justify-between gap-2 w-full">
+      <div className="relative z-10 flex items-start justify-between gap-2 w-full">
         {/* TOP-LEFT: Compact Cultivator Vitals + Collapsible World Chat */}
         <div className="flex flex-col gap-1.5">
-          <div className="pointer-events-auto w-[198px] sm:w-[244px] p-1.5 sm:p-2 rounded-md bg-[#060c18]/84 border border-amber-400/40">
+          <div className="pointer-events-auto w-[206px] sm:w-[254px] p-1.5 sm:p-2 rounded-md bg-[#060c18]/84 border border-amber-400/40">
             <div className="flex items-center justify-between gap-1 text-[10px] sm:text-xs mb-1">
               <div className="flex items-center gap-1 min-w-0">
                 <span
@@ -187,8 +205,44 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             </div>
 
+            {/* Linh Căn · Khí Vận · Kim Đan + Công Pháp Modal Trigger */}
+            <div className="mt-1 pt-1 border-t border-slate-700/60 flex items-center justify-between gap-1 text-[8.5px]">
+              <div className="flex items-center gap-1 min-w-0 truncate">
+                <span
+                  data-testid="hud-spirit-root"
+                  className="font-bold truncate"
+                  style={{ color: hud.spiritRootColor }}
+                >
+                  {hud.spiritRootName}
+                </span>
+                <span
+                  data-testid="hud-luck"
+                  className="font-mono text-sky-300 shrink-0 tabular-nums"
+                >
+                  KV:{hud.totalLuck}
+                </span>
+                {hud.kimDanGradeName && (
+                  <span
+                    data-testid="hud-kimdan"
+                    className="px-1 rounded bg-amber-500/20 border border-amber-300/60 text-[7.5px] font-bold text-amber-200 shrink-0"
+                  >
+                    {hud.kimDanGradeName}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                data-testid="btn-open-manuals"
+                onClick={onOpenManuals}
+                className="touch-btn flex items-center gap-0.5 px-1.5 py-[1px] rounded bg-[#0c1e2e] border border-teal-400/65 text-[8.5px] font-bold text-teal-200 shrink-0"
+              >
+                <BookOpen className="w-2.5 h-2.5 text-amber-300" />
+                <span>Công Pháp {hud.equippedManuals.length}/3</span>
+              </button>
+            </div>
+
             {/* Companion Spirit Pet Quick Switch Row */}
-            <div className="mt-1 pt-1 border-t border-slate-700/60 flex items-center justify-between gap-1 text-[9px]">
+            <div className="mt-1 pt-1 border-t border-slate-700/50 flex items-center justify-between gap-1 text-[9px]">
               <span
                 data-testid="hud-pet-name"
                 className="flex items-center gap-1 font-semibold truncate text-cyan-200"
@@ -218,9 +272,19 @@ export const GameHud: React.FC<GameHudProps> = ({
           />
         </div>
 
-        {/* TOP-CENTER: World Boss Bar when engaged + Target Lock Chip */}
-        <div className="flex flex-col items-center gap-1 flex-1 max-w-[300px] px-1">
-          {hud.boss.engaged ? (
+        {/* TOP-CENTER: World Boss Bar / Secret Realm Status + Target Lock + Active Status Chips */}
+        <div className="flex flex-col items-center gap-1 flex-1 max-w-[310px] px-1">
+          {hud.inSecretRealm ? (
+            <div
+              data-testid="secret-realm-hud"
+              className="px-2.5 py-1 rounded-md bg-[#1d0b36]/92 border border-fuchsia-400/75 text-[10px] text-center"
+            >
+              <span className="font-bold text-fuchsia-200">
+                ✦ Bí Cảnh Cổ Tu · Tinh Anh: {hud.secretRealmElitesLeft} · Rương:{' '}
+                {hud.secretRealmChestsLeft}
+              </span>
+            </div>
+          ) : hud.boss.engaged ? (
             <div
               data-testid="world-boss-hud"
               className="w-full px-2.5 py-1.5 rounded-md bg-[#1a070e]/92 border border-rose-400/75"
@@ -256,12 +320,78 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
-          {/* Active Cultivation Buff Indicators (Dharma Avatar / Bagua Formation / Golden Bell / Plaza Array) */}
+          {/* Active Cultivation Buff & Depth Status Chips */}
           {(hud.domainActive ||
             hud.activeFormationMode ||
             hud.goldenBellTimer > 0.05 ||
-            (hud.inPlazaFormation && hud.isMeditating)) && (
+            (hud.inPlazaFormation && hud.isMeditating) ||
+            hud.heartDemonActive ||
+            hud.nascentSoulActive ||
+            hud.qiDeviationTimer > 0.1 ||
+            hud.envResistTimer > 0.1 ||
+            (hud.activeRift && !hud.inSecretRealm) ||
+            hud.activeEnvHazard) && (
             <div className="flex flex-wrap items-center justify-center gap-1">
+              {hud.heartDemonActive && (
+                <div
+                  data-testid="status-heart-demon"
+                  className="px-2 py-[1px] rounded bg-[#2c0916]/94 border border-rose-400 text-[9px] text-rose-100 font-bold"
+                >
+                  ⚡ Tâm Ma Kiếp! Hạ gục để Đột Phá 100%
+                </div>
+              )}
+              {hud.nascentSoulActive && (
+                <div
+                  data-testid="status-nascent-soul"
+                  className="px-2 py-[1px] rounded bg-[#230e3d]/94 border border-violet-300 text-[9px] text-amber-200 font-bold"
+                >
+                  ✦ Nguyên Anh Xuất Khiếu ({hud.nascentSoulTimer.toFixed(1)}s)
+                </div>
+              )}
+              {hud.qiDeviationTimer > 0.1 && (
+                <div
+                  data-testid="status-qi-deviation"
+                  className="px-2 py-[1px] rounded bg-[#240a29]/92 border border-fuchsia-400/80 text-[9px] text-fuchsia-200 font-bold"
+                >
+                  ☠ Tẩu Hỏa Nhập Ma ({Math.ceil(hud.qiDeviationTimer)}s) · Tọa Thiền để giải
+                </div>
+              )}
+              {hud.activeEnvHazard && (
+                <div
+                  data-testid="status-env-hazard"
+                  className="pointer-events-auto flex items-center gap-1.5 px-2 py-[1.5px] rounded bg-[#24100b]/94 border border-amber-400/80 text-[9px] text-amber-100 font-bold"
+                >
+                  <AlertTriangle className="w-3 h-3 text-amber-300 shrink-0" />
+                  <span>{hud.activeEnvHazard.name}</span>
+                  {hud.envResistPills > 0 && (
+                    <button
+                      type="button"
+                      data-testid="btn-use-env-pill"
+                      onClick={onUseEnvPill}
+                      className="touch-btn px-1.5 py-[0.5px] rounded bg-cyan-600/35 border border-cyan-300 text-[8.5px] font-bold text-cyan-100"
+                    >
+                      Đan Kháng ({hud.envResistPills})
+                    </button>
+                  )}
+                </div>
+              )}
+              {hud.envResistTimer > 0.1 && (
+                <div
+                  data-testid="status-env-resist"
+                  className="flex items-center gap-1 px-2 py-[1px] rounded bg-[#07242c]/90 border border-cyan-300/75 text-[9px] text-cyan-200 font-bold"
+                >
+                  <Shield className="w-2.5 h-2.5 text-cyan-300" />
+                  <span>Kháng Môi Trường ({Math.ceil(hud.envResistTimer)}s)</span>
+                </div>
+              )}
+              {hud.activeRift && !hud.inSecretRealm && (
+                <div
+                  data-testid="status-active-rift"
+                  className="px-2 py-[1px] rounded bg-[#220c3d]/92 border border-fuchsia-400/80 text-[9px] text-fuchsia-200 font-bold"
+                >
+                  ✦ Vết Nứt Bí Cảnh ({Math.ceil(hud.activeRift.timeLeft)}s)
+                </div>
+              )}
               {hud.domainActive && (
                 <div
                   data-testid="buff-dharma"
@@ -414,6 +544,29 @@ export const GameHud: React.FC<GameHudProps> = ({
               <div
                 className="h-full bg-gradient-to-r from-emerald-400 via-teal-300 to-amber-300"
                 style={{ width: `${Math.round(hud.gatherProgress * 100)}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ANCIENT RELIC EXPLORATION PROGRESS BAR (~1.5s channel) */}
+      {hud.relicProgress > 0 && hud.exploringRelicName && (
+        <div
+          data-testid="relic-progress"
+          className="pointer-events-none fixed inset-x-0 bottom-[18%] sm:bottom-[15%] flex justify-center px-4"
+        >
+          <div className="w-[206px] sm:w-[240px] px-3 py-1.5 rounded-lg bg-[#190e26]/95 border border-amber-300/80">
+            <div className="flex items-center justify-between text-[10px] font-bold text-amber-200 mb-1">
+              <span className="truncate">Khám phá: {hud.exploringRelicName}</span>
+              <span className="font-mono tabular-nums text-fuchsia-200">
+                {Math.round(hud.relicProgress * 100)}%
+              </span>
+            </div>
+            <div className="h-2 rounded-sm bg-[#27153a] border border-amber-400/50 overflow-hidden">
+              <div
+                className="h-full bg-gradient-to-r from-amber-400 via-yellow-300 to-fuchsia-400"
+                style={{ width: `${Math.round(hud.relicProgress * 100)}%` }}
               />
             </div>
           </div>

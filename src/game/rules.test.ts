@@ -37,6 +37,31 @@ import {
   getTribulationStrikeCount,
   isLowObstacleForFlight,
 } from './cultivationSystems';
+import {
+  aggregateManualEffects,
+  ALL_MANUAL_IDS,
+  canUseFlight,
+  computeBreakthroughChance,
+  computeQiDeviationTuViAfterFail,
+  createSecretRealmChests,
+  determineKimDanGrade,
+  ENCOUNTER_EVENTS,
+  evaluateZoneEnvHazard,
+  getHeartDemonChance,
+  getSkillReachMultiplier,
+  getZoneRelicSpots,
+  hasDharmaAvatarUnlocked,
+  hasNascentSoulEscape,
+  pickRiftSpawnPosition,
+  REALM_PRIVILEGES,
+  resolveEncounterChoice,
+  resolveRelicOutcome,
+  rollManualDrop,
+  rollSpiritRootAndLuck,
+  SECRET_REALM_SIZE,
+  shouldSuppressEnemy,
+  SPIRIT_ROOT_LIST,
+} from './cultivationDepth';
 import { AmbientWildlifeManager } from './wildlife';
 import {
   BOSS_ALTAR_CENTER,
@@ -995,6 +1020,160 @@ test('Immortal Realm Nam Thiên Tiên Vực features 6000x4500 floating islands,
   assert.ok(imBots.every((b) => b.realmName === 'Tán Tiên'));
   net.disconnect();
 });
+
+test('Pillar 1: realm privileges, Kim Đan grading, risky breakthrough math, Tâm Ma, Tẩu Hỏa, and Uy Áp Cảnh Giới', () => {
+  assert.equal(REALM_PRIVILEGES.length, 5);
+
+  // Flight unlocks at Trúc Cơ (1+), Nguyên Anh escape at 3+, Pháp Tướng at Hóa Thần (4+) or Tán Tiên
+  assert.equal(canUseFlight(0, false), false);
+  assert.equal(canUseFlight(1, false), true);
+  assert.equal(canUseFlight(0, true), true);
+
+  assert.equal(hasNascentSoulEscape(2, false), false);
+  assert.equal(hasNascentSoulEscape(3, false), true);
+
+  assert.equal(hasDharmaAvatarUnlocked(3, false), false);
+  assert.equal(hasDharmaAvatarUnlocked(4, false), true);
+  assert.equal(hasDharmaAvatarUnlocked(1, true), true);
+
+  // Skill reach expands from Luyện Khí -> Trúc Cơ -> Cực Phẩm Kim Đan
+  const r0 = getSkillReachMultiplier(0, null);
+  const r1 = getSkillReachMultiplier(1, null);
+  const r2Cuc = getSkillReachMultiplier(2, 'cuc');
+  assert.equal(r0, 1);
+  assert.ok(r1 > r0, 'Trúc Cơ should increase skill reach');
+  assert.ok(r2Cuc > r1, 'Cực Phẩm Kim Đan should further expand skill reach');
+
+  // Risky Breakthrough chance scales with Đan Phá Cảnh (+25% each, capped at 100%) and Khí Vận
+  const baseChance = computeBreakthroughChance(1, 0, 50);
+  const onePillChance = computeBreakthroughChance(1, 1, 50);
+  const twoPillChance = computeBreakthroughChance(1, 2, 50);
+  const highLuckChance = computeBreakthroughChance(1, 0, 95);
+  assert.equal(baseChance, 60);
+  assert.equal(onePillChance, 85);
+  assert.equal(twoPillChance, 100);
+  assert.ok(highLuckChance > baseChance);
+
+  // Kim Đan grade scales from Hạ -> Cực with pills, luck, and Tâm Ma victory
+  assert.equal(determineKimDanGrade(0, 20, false, 0.2), 'ha');
+  assert.equal(determineKimDanGrade(2, 90, true, 0.8), 'cuc');
+
+  // Tâm Ma Kiếp triggers only on major breakthroughs (to Kim Đan+)
+  assert.equal(getHeartDemonChance(0), 0);
+  assert.ok(getHeartDemonChance(1) > 0 && getHeartDemonChance(3) > getHeartDemonChance(1));
+
+  // Qi Deviation loses 15% Tu Vi
+  assert.equal(computeQiDeviationTuViAfterFail(200, 200), 170);
+
+  // Uy Áp Cảnh Giới suppresses normal mobs >=2 realms weaker within 215px, never bosses/elites
+  assert.equal(shouldSuppressEnemy(4, false, 1, false, false, 150), true);
+  assert.equal(shouldSuppressEnemy(4, false, 3, false, false, 150), false); // only 1 realm gap
+  assert.equal(shouldSuppressEnemy(4, false, 0, true, false, 100), false); // boss immune
+  assert.equal(shouldSuppressEnemy(4, false, 0, false, true, 100), false); // elite immune
+  assert.equal(shouldSuppressEnemy(4, false, 0, false, false, 260), false); // out of range
+  assert.equal(shouldSuppressEnemy(3, false, 0, false, false, 100), false); // Nguyên Anh has no aura yet
+});
+
+test('Pillar 2: hidden relics, 6 Kỳ Ngộ encounters, Tuyệt Địa hazards, and 1400x1400 Secret Realm arena', () => {
+  // 3 relic spots per zone across all 8 playable zones
+  for (const zoneId of [
+    'thanh_van_chau',
+    'huyen_bang_coc',
+    'xich_hoa_hoang_mac',
+    'van_doc_dam_lay',
+    'loi_minh_son_mach',
+    'u_minh_co_thanh',
+    'dang_tien_dai',
+    'nam_thien_tien_vuc',
+  ] as const) {
+    assert.equal(getZoneRelicSpots(zoneId).length, 3, `${zoneId} should have 3 relic spots`);
+    const riftPos = pickRiftSpawnPosition(zoneId, 0.5);
+    assert.ok(riftPos.x > 0 && riftPos.y > 0);
+  }
+
+  // High luck increases Great Fortune relic outcomes
+  assert.equal(resolveRelicOutcome(95, 0.5), 'great_fortune');
+  assert.equal(resolveRelicOutcome(10, 0.95), 'ancient_trap');
+
+  // 6 unique Xianxia encounters with 3 choices each
+  assert.equal(ENCOUNTER_EVENTS.length, 6);
+  for (const ev of ENCOUNTER_EVENTS) {
+    assert.equal(ev.choices.length, 3);
+    const outcome = resolveEncounterChoice(ev.id, ev.choices[0].id, 85, 0.1);
+    assert.ok(outcome.headline.length > 0 && outcome.detail.length > 0);
+  }
+
+  // Tuyệt Địa environmental hazards apply outside safe zones and obey immunity rules
+  const iceLow = evaluateZoneEnvHazard('huyen_bang_coc', false, false, 1, false, 0, false);
+  assert.equal(iceLow?.kind, 'han_khi');
+  assert.equal(iceLow?.slowMult, 0.82);
+  assert.equal(evaluateZoneEnvHazard('huyen_bang_coc', true, false, 0, false, 0, false), null); // safe zone
+  assert.equal(evaluateZoneEnvHazard('huyen_bang_coc', false, false, 2, false, 0, false), null); // Kim Đan immune
+  assert.equal(evaluateZoneEnvHazard('huyen_bang_coc', false, false, 1, false, 0, true), null); // flying immune
+  assert.equal(evaluateZoneEnvHazard('huyen_bang_coc', false, false, 0, false, 45, false), null); // Đan Kháng immune
+
+  const fireLow = evaluateZoneEnvHazard('xich_hoa_hoang_mac', false, false, 2, false, 0, false);
+  assert.equal(fireLow?.kind, 'hoa_doc');
+  assert.equal(evaluateZoneEnvHazard('xich_hoa_hoang_mac', false, false, 3, false, 0, false), null); // Nguyên Anh immune
+
+  const marshLow = evaluateZoneEnvHazard('van_doc_dam_lay', false, false, 3, false, 0, false);
+  assert.equal(marshLow?.kind, 'chuong_khi');
+  assert.equal(evaluateZoneEnvHazard('van_doc_dam_lay', false, false, 4, false, 0, false), null); // Hóa Thần immune
+  assert.equal(evaluateZoneEnvHazard('van_doc_dam_lay', false, true, 0, false, 0, false), null); // Secret Realm immune
+
+  // Secret Realm arena geometry & 4 chests
+  assert.equal(SECRET_REALM_SIZE, 1400);
+  const chests = createSecretRealmChests();
+  assert.equal(chests.length, 4);
+  assert.ok(chests.every((c) => c.x > 0 && c.x < SECRET_REALM_SIZE && c.y > 0 && c.y < SECRET_REALM_SIZE));
+});
+
+test('Pillar 3: 9 Spirit Roots, Luck, 12 Bí Kíp Manuals (3-slot cap), and derived stat scaling', () => {
+  assert.equal(SPIRIT_ROOT_LIST.length, 9);
+  assert.equal(ALL_MANUAL_IDS.length, 12);
+
+  const rolledNguHanh = rollSpiritRootAndLuck(0.05, 0.5);
+  const rolledHonDon = rollSpiritRootAndLuck(0.98, 0.9);
+  assert.equal(rolledNguHanh.spiritRoot, 'kim');
+  assert.equal(rolledHonDon.spiritRoot, 'hon_don');
+  assert.ok(rolledHonDon.baseLuck > rolledNguHanh.baseLuck);
+
+  // Aggregating 4 manuals enforces the 3-slot equip cap
+  const agg = aggregateManualEffects([
+    'thi_huyet_tam_kinh',
+    'van_kiem_quyet',
+    'thien_van_quyet',
+    'hon_don_tien_kinh', // 4th should be ignored
+  ]);
+  assert.equal(agg.lifestealRatio, 0.08, 'Thị Huyết Tâm Kinh adds 8% lifesteal');
+  assert.equal(agg.extraProjectiles, 2, 'Vạn Kiếm Quyết adds +2 projectiles');
+  assert.equal(agg.luckBonus, 25, 'Only first 3 manuals apply (Hỗn Độn Tiên Kinh ignored)');
+
+  // Unowned manual drops prefer unowned manuals
+  const drop = rollManualDrop(['thanh_tam_phap', 'thien_van_quyet'], 80, true, 0.5);
+  assert.notEqual(drop, 'thanh_tam_phap');
+  assert.notEqual(drop, 'thien_van_quyet');
+
+  // Derived stats incorporate Kim Đan grade, Spirit Root, and Equipped Manuals while keeping 3-arg compatibility
+  const up = { flying_sword: 0, qi_meridian: 0, jade_body: 0 };
+  const baseStats = getDerivedPlayerStats(2, up, 'sword');
+  const boostedStats = getDerivedPlayerStats(2, up, 'sword', {
+    kimDanGrade: 'cuc',
+    spiritRoot: 'hon_don',
+    equippedManuals: ['hon_don_tien_kinh', 'bat_diet_kim_than'],
+  });
+  assert.ok(boostedStats.maxHp > baseStats.maxHp);
+  assert.ok(boostedStats.attackMult > baseStats.attackMult);
+  assert.ok(boostedStats.armorReduction > baseStats.armorReduction);
+
+  // Default save includes valid Pillar 1-3 fields
+  const defSave = createDefaultSave('sword');
+  assert.ok(SPIRIT_ROOT_LIST.includes(defSave.spiritRoot!));
+  assert.ok((defSave.ownedManuals?.length ?? 0) >= 2);
+  assert.ok((defSave.equippedManuals?.length ?? 0) >= 1);
+  assert.ok((defSave.breakthroughPills ?? 0) >= 1);
+});
+
 
 
 

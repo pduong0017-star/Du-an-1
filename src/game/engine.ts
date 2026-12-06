@@ -99,6 +99,62 @@ import {
   type GroundCrack,
   type PersistentGroundHazard,
 } from './cultivationSystems';
+import {
+  aggregateManualEffects,
+  BREAKTHROUGH_PILL_COST,
+  canUseFlight,
+  clampLuck,
+  computeBreakthroughChance,
+  computeQiDeviationTuViAfterFail,
+  createSecretRealmChests,
+  determineKimDanGrade,
+  ENCOUNTER_EVENTS,
+  ENV_RESIST_BUFF_DURATION,
+  ENV_RESIST_PILL_COST,
+  evaluateZoneEnvHazard,
+  getHeartDemonChance,
+  getSkillReachMultiplier,
+  getSpiritRootConfig,
+  getZoneMonsterRealmLevel,
+  getZoneRelicSpots,
+  hasDharmaAvatarUnlocked,
+  hasNascentSoulEscape,
+  hasRealmSuppressionAura,
+  KIM_DAN_GRADES,
+  MANUAL_CATALOG,
+  MAX_EQUIPPED_MANUALS,
+  NASCENT_SOUL_COOLDOWN,
+  NASCENT_SOUL_DURATION,
+  NASCENT_SOUL_REBIRTH_HP_RATIO,
+  pickRiftSpawnPosition,
+  QI_DEVIATION_DURATION,
+  RELIC_EXPLORE_DURATION,
+  RELIC_RESPAWN_SECONDS,
+  resolveEncounterChoice,
+  resolveRelicOutcome,
+  RIFT_DURATION,
+  RIFT_SPAWN_MAX_INTERVAL,
+  RIFT_SPAWN_MIN_INTERVAL,
+  rollManualDrop,
+  rollSpiritRootAndLuck,
+  SECRET_REALM_SIZE,
+  shouldSuppressEnemy,
+  SPIRIT_ROOT_WASH_COST,
+  type ActiveEnvHazard,
+  type EncounterEventDef,
+  type SecretRealmChest,
+  type WorldRelicSpot,
+} from './cultivationDepth';
+import {
+  drawFearIcon,
+  drawNascentSoulSpirit,
+  drawRealmSuppressionRing,
+  drawSecretRealmArenaFloor,
+  drawSecretRealmChest,
+  drawSecretRealmExitPortal,
+  drawSpatialRift,
+  drawWorldRelicSpot,
+} from './cultivationDepthRender';
 import type {
   AmbientParticleTheme,
   AnimState,
@@ -111,6 +167,8 @@ import type {
   EnemyKind,
   GamePhase,
   HudSnapshot,
+  KimDanGrade,
+  ManualId,
   MinimapDot,
   NpcRole,
   PetKind,
@@ -121,6 +179,7 @@ import type {
   SectId,
   SkillId,
   SkillSlotSnapshot,
+  SpiritRootId,
   UpgradeId,
   UpgradeLevels,
   WorldNpc,
@@ -258,6 +317,11 @@ interface WorldEnemy {
   patrolTargetX: number;
   patrolTargetY: number;
   patrolWait: number;
+  isElite?: boolean;
+  isHeartDemon?: boolean;
+  isFearSuppressed?: boolean;
+  guaranteedRareDrop?: boolean;
+  noRespawn?: boolean;
 }
 
 interface HomingProjectile {
@@ -433,6 +497,44 @@ export class TopDownXianxiaEngine {
   private edgeLightningAlpha = 0;
   private edgeLightningSide = 0;
 
+  // --- Pillar 1: Realm Privileges, Kim Đan Grade, Risky Breakthrough, Tâm Ma, Tẩu Hỏa, Nguyên Anh ---
+  private kimDanGrade: KimDanGrade | null = null;
+  private breakthroughPills = 2;
+  private envResistPills = 2;
+  private envResistTimer = 0;
+  private qiDeviationTimer = 0;
+  private qiDeviationSmokeTick = 0;
+  private nascentSoulActive = false;
+  private nascentSoulTimer = 0;
+  private nascentSoulCooldown = 0;
+  private pendingBreakthroughPills = 0;
+  private pendingBreakthroughSuccess = true;
+  private heartDemonEnemyId: string | null = null;
+
+  // --- Pillar 2: Hidden Relics, Kỳ Ngộ Encounters, Spatial Rift Secret Realm & Environmental Hazards ---
+  private relicRespawns = new Map<string, number>();
+  private exploringRelicId: string | null = null;
+  private relicTimer = 0;
+  private activeEncounter: EncounterEventDef | null = null;
+  private encounterCooldown = 14;
+  private exploreEncounterTick = 12;
+  private activeRift: { x: number; y: number; timeLeft: number } | null = null;
+  private riftSpawnTimer = 35;
+  private inSecretRealm = false;
+  private secretRealmReturn: { zoneId: PlayableZoneId; x: number; y: number } | null = null;
+  private secretRealmChests: SecretRealmChest[] = [];
+  private savedOverworldEnemies: WorldEnemy[] = [];
+  private activeEnvHazard: ActiveEnvHazard | null = null;
+  private envHazardTick = 2.5;
+  private relicTrapCircles: Array<{ x: number; y: number; radius: number; timer: number; maxTimer: number; damage: number }> = [];
+
+  // --- Pillar 3: Spirit Root (Linh Căn), Luck (Khí Vận) & 3-Slot Bí Kíp Manuals ---
+  private spiritRoot: SpiritRootId = 'kiem';
+  private baseLuck = 58;
+  private ownedManuals: ManualId[] = ['thanh_tam_phap', 'thuan_anh_bo'];
+  private equippedManuals: ManualId[] = ['thanh_tam_phap'];
+  private spiritRootWashCount = 0;
+
   private ambientParticles: Array<{
     x: number;
     y: number;
@@ -508,19 +610,113 @@ export class TopDownXianxiaEngine {
           hasAscended: this.hasAscended,
           inAscensionAltar: this.isPlayerInAscensionAltar(),
           isAscending: this.ascensionRitualActive,
+          realmLevel: this.realmLevel,
+          kimDanGrade: this.kimDanGrade,
+          spiritRoot: this.spiritRoot,
+          totalLuck: this.getTotalLuck(),
+          ownedManuals: [...this.ownedManuals],
+          equippedManuals: [...this.equippedManuals],
+          inSecretRealm: this.inSecretRealm,
+          activeRift: this.activeRift,
+          activeEncounter: this.activeEncounter?.id ?? null,
+          activeEnvHazard: this.activeEnvHazard?.kind ?? null,
+          nascentSoulActive: this.nascentSoulActive,
+          heartDemonActive: this.heartDemonEnemyId !== null,
+          qiDeviationTimer: Number(this.qiDeviationTimer.toFixed(1)),
+          relics: getZoneRelicSpots(this.zoneId),
         }),
         teleportTo: (x: number, y: number) => {
-          this.player.x = Math.max(48, Math.min(this.map.width - 48, x));
-          this.player.y = Math.max(48, Math.min(this.map.height - 48, y));
+          const maxW = this.inSecretRealm ? SECRET_REALM_SIZE : this.map.width;
+          const maxH = this.inSecretRealm ? SECRET_REALM_SIZE : this.map.height;
+          this.player.x = Math.max(48, Math.min(maxW - 48, x));
+          this.player.y = Math.max(48, Math.min(maxH - 48, y));
           this.snapCameraToPlayer();
           this.emitHud(true);
         },
         travelToZone: (z: PlayableZoneId, atDock = false) => this.travelToZone(z, atDock),
         triggerAscensionRitual: () => this.triggerAscensionRitual(),
+        setRealm: (lvl: number, tuVi?: number) => {
+          this.realmLevel = Math.max(0, Math.min(4, Math.floor(lvl)));
+          if (this.realmLevel >= 2 && !this.kimDanGrade) {
+            this.kimDanGrade = 'thuong';
+          }
+          if (typeof tuVi === 'number') this.tuVi = tuVi;
+          this.syncPlayerMaxStats(true);
+          this.persist();
+          this.emitHud(true);
+        },
+        addTuVi: (amt: number) => {
+          this.tuVi += amt;
+          this.emitHud(true);
+        },
+        spawnRiftNearPlayer: () => {
+          this.activeRift = {
+            x: Math.max(200, Math.min(this.map.width - 200, this.player.x + 85)),
+            y: Math.max(200, Math.min(this.map.height - 200, this.player.y)),
+            timeLeft: RIFT_DURATION,
+          };
+          this.emitHud(true);
+        },
+        triggerEncounter: (idx = 0) => {
+          const ev = ENCOUNTER_EVENTS[idx % ENCOUNTER_EVENTS.length];
+          this.activeEncounter = ev;
+          this.joyX = 0;
+          this.joyY = 0;
+          this.emitHud(true);
+        },
+        dealLethalDamage: () => {
+          this.player.invulnTimer = 0;
+          this.player.shieldHp = 0;
+          this.player.goldenBellTimer = 0;
+          this.damageLocalPlayer(this.player.maxHp * 3, true);
+        },
+        teleportToRelic: (idx = 0) => {
+          const list = getZoneRelicSpots(this.zoneId);
+          const r = list[idx % list.length];
+          if (r) {
+            this.player.x = r.x;
+            this.player.y = r.y + 32;
+            this.snapCameraToPlayer();
+            this.emitHud(true);
+          }
+        },
       };
     }
     this.emitHud(true);
     this.rafId = requestAnimationFrame(this.loop);
+  }
+
+  private getManualEffects() {
+    return aggregateManualEffects(this.equippedManuals);
+  }
+
+  private getPlayerDerived() {
+    return getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId, {
+      kimDanGrade: this.kimDanGrade,
+      spiritRoot: this.spiritRoot,
+      equippedManuals: this.equippedManuals,
+    });
+  }
+
+  private getTotalLuck(): number {
+    const root = getSpiritRootConfig(this.spiritRoot);
+    const man = this.getManualEffects();
+    return clampLuck(this.baseLuck + root.luckBonus + man.luckBonus);
+  }
+
+  private syncPlayerMaxStats(fullHeal = false): void {
+    const derived = this.getPlayerDerived();
+    const hpDiff = derived.maxHp - this.player.maxHp;
+    this.player.maxHp = derived.maxHp;
+    this.player.maxMp = derived.maxMp;
+    if (fullHeal) {
+      this.player.hp = derived.maxHp;
+      this.player.mp = derived.maxMp;
+    } else {
+      if (hpDiff > 0) this.player.hp = Math.min(derived.maxHp, this.player.hp + hpDiff);
+      else this.player.hp = Math.min(derived.maxHp, this.player.hp);
+      this.player.mp = Math.min(derived.maxMp, this.player.mp);
+    }
   }
 
   private initAmbientParticles(): void {
@@ -551,6 +747,19 @@ export class TopDownXianxiaEngine {
     this.quests = createInitialQuests(data.claimedQuestIds);
     this.zoneId = data.zoneId && isZonePlayable(data.zoneId) ? data.zoneId : 'thanh_van_chau';
     this.hasAscended = Boolean(data.hasAscended);
+    this.kimDanGrade = data.kimDanGrade ?? (this.realmLevel >= 2 ? 'trung' : null);
+    this.breakthroughPills = typeof data.breakthroughPills === 'number' ? data.breakthroughPills : 2;
+    this.envResistPills = typeof data.envResistPills === 'number' ? data.envResistPills : 2;
+    this.spiritRoot = data.spiritRoot ?? 'kiem';
+    this.baseLuck = typeof data.baseLuck === 'number' ? clampLuck(data.baseLuck) : 58;
+    this.ownedManuals =
+      Array.isArray(data.ownedManuals) && data.ownedManuals.length > 0
+        ? [...data.ownedManuals]
+        : ['thanh_tam_phap', 'thuan_anh_bo'];
+    this.equippedManuals = Array.isArray(data.equippedManuals)
+      ? data.equippedManuals.filter((m) => this.ownedManuals.includes(m)).slice(0, MAX_EQUIPPED_MANUALS)
+      : ['thanh_tam_phap'];
+    this.spiritRootWashCount = typeof data.spiritRootWashCount === 'number' ? data.spiritRootWashCount : 0;
   }
 
   private persist(): void {
@@ -568,11 +777,19 @@ export class TopDownXianxiaEngine {
       claimedQuestIds: this.quests.filter((q) => q.claimed).map((q) => q.id),
       zoneId: this.zoneId,
       hasAscended: this.hasAscended,
+      kimDanGrade: this.kimDanGrade,
+      breakthroughPills: this.breakthroughPills,
+      envResistPills: this.envResistPills,
+      spiritRoot: this.spiritRoot,
+      baseLuck: this.baseLuck,
+      ownedManuals: [...this.ownedManuals],
+      equippedManuals: [...this.equippedManuals],
+      spiritRootWashCount: this.spiritRootWashCount,
     });
   }
 
   private createPlayer(): LocalPlayer {
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+    const derived = this.getPlayerDerived();
     return {
       name: 'Thanh Phong',
       x: this.zoneConfig.playerSpawnAtTown.x,
@@ -755,14 +972,10 @@ export class TopDownXianxiaEngine {
   }
 
   private snapCameraToPlayer(): void {
-    this.cameraX = Math.max(
-      0,
-      Math.min(this.map.width - this.viewW, this.player.x - this.viewW * 0.5)
-    );
-    this.cameraY = Math.max(
-      0,
-      Math.min(this.map.height - this.viewH, this.player.y - this.viewH * 0.5)
-    );
+    const worldW = this.inSecretRealm ? SECRET_REALM_SIZE : this.map.width;
+    const worldH = this.inSecretRealm ? SECRET_REALM_SIZE : this.map.height;
+    this.cameraX = Math.max(0, Math.min(Math.max(0, worldW - this.viewW), this.player.x - this.viewW * 0.5));
+    this.cameraY = Math.max(0, Math.min(Math.max(0, worldH - this.viewH), this.player.y - this.viewH * 0.5));
   }
 
   private syncBodyState(): void {
@@ -928,7 +1141,7 @@ export class TopDownXianxiaEngine {
     const mpRatio = p.maxMp > 0 ? p.mp / p.maxMp : 1;
 
     this.sectId = sectId;
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+    const derived = this.getPlayerDerived();
     p.maxHp = derived.maxHp;
     p.maxMp = derived.maxMp;
     p.hp = Math.max(1, Math.min(derived.maxHp, Math.round(derived.maxHp * hpRatio)));
@@ -1104,6 +1317,17 @@ export class TopDownXianxiaEngine {
     this.resourceRespawns.clear();
     this.gatheringNodeId = null;
     this.gatherTimer = 0;
+    this.relicRespawns.clear();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
+    this.activeRift = null;
+    this.inSecretRealm = false;
+    this.secretRealmReturn = null;
+    this.secretRealmChests = [];
+    this.savedOverworldEnemies = [];
+    this.activeEncounter = null;
+    this.relicTrapCircles = [];
+    this.heartDemonEnemyId = null;
     this.dpsSteleHits = [];
     this.dpsPeak = 0;
     this.activeFormation = null;
@@ -1151,7 +1375,23 @@ export class TopDownXianxiaEngine {
   }
 
   public reviveAtTown(): void {
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+    if (this.inSecretRealm) {
+      this.inSecretRealm = false;
+      this.secretRealmReturn = null;
+      this.secretRealmChests = [];
+      if (this.savedOverworldEnemies.length > 0) {
+        this.enemies = this.savedOverworldEnemies;
+        this.savedOverworldEnemies = [];
+      } else {
+        this.spawnAllWorldEnemies();
+      }
+    }
+    this.nascentSoulActive = false;
+    this.nascentSoulTimer = 0;
+    this.qiDeviationTimer = 0;
+    this.heartDemonEnemyId = null;
+    this.activeEncounter = null;
+    const derived = this.getPlayerDerived();
     this.player.hp = derived.maxHp;
     this.player.maxHp = derived.maxHp;
     this.player.mp = derived.maxMp;
@@ -1235,6 +1475,8 @@ export class TopDownXianxiaEngine {
     if (p.animState === 'tribulation' || p.animState === 'dead' || p.cdDash > 0) return;
 
     this.cancelGathering();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
     if (this.playerRootTimer > 0) {
       this.playerRootTimer = 0;
       this.vfx.addText(p.x, p.y - 42, 'THUẤN BỘ · PHÁ XÍCH!', '#5eead4', 11);
@@ -1248,7 +1490,7 @@ export class TopDownXianxiaEngine {
     p.dashDirY = norm.y;
     p.dashTimer = 0.21;
     p.afterimageTick = 0; // Immediately emit first afterimage so 3-4 trail clearly!
-    p.cdDash = SKILL_COOLDOWNS.dash;
+    p.cdDash = Number((SKILL_COOLDOWNS.dash * this.getManualEffects().dashCdMult).toFixed(2));
     p.invulnTimer = Math.max(p.invulnTimer, 0.28);
     p.animState = 'dash';
     p.aimAngle = Math.atan2(norm.y, norm.x);
@@ -1263,9 +1505,11 @@ export class TopDownXianxiaEngine {
     const p = this.player;
     if (!p.isFlying) return;
     p.isFlying = false;
-    const safe = findSafeLandingPoint(p.x, p.y, 13, this.map);
-    p.x = safe.x;
-    p.y = safe.y;
+    if (!this.inSecretRealm) {
+      const safe = findSafeLandingPoint(p.x, p.y, 13, this.map);
+      p.x = safe.x;
+      p.y = safe.y;
+    }
     if (!silent) {
       const sect = getSectConfig(this.sectId);
       this.vfx.addRing(p.x, p.y, 44, sect.accentHex, 0.28);
@@ -1276,7 +1520,18 @@ export class TopDownXianxiaEngine {
   public toggleFlight(): void {
     if (this.phase !== 'playing') return;
     const p = this.player;
-    if (p.animState === 'tribulation' || p.animState === 'dead') return;
+    if (p.animState === 'tribulation' || p.animState === 'dead' || this.nascentSoulActive) return;
+    if (!canUseFlight(this.realmLevel, this.hasAscended)) {
+      this.vfx.addText(p.x, p.y - 42, 'Cần đột phá Trúc Cơ Kỳ để Ngự Kiếm!', '#fda4af', 12);
+      this.showBanner(
+        'CHƯA MỞ KHÓA NGỰ KIẾM PHI HÀNH',
+        'Đạt cảnh giới Trúc Cơ Kỳ để Ngự Kiếm vượt sông biển & tăng tầm chiêu thức!',
+        'violet',
+        2.4
+      );
+      this.emitHud(true);
+      return;
+    }
     if (p.isFlying) {
       this.landFromFlight(false);
       this.vfx.addText(p.x, p.y - 36, 'HẠ KIẾM', '#cbd5e1', 11);
@@ -1285,6 +1540,8 @@ export class TopDownXianxiaEngine {
     }
     if (p.animState === 'meditate') p.animState = 'idle';
     this.cancelGathering();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
     p.isFlying = true;
     p.dashTimer = 0;
     p.animTimer = 0;
@@ -1427,9 +1684,11 @@ export class TopDownXianxiaEngine {
   public triggerAttack(): void {
     if (this.phase !== 'playing') return;
     const p = this.player;
-    if (p.animState === 'tribulation' || p.animState === 'dead' || p.attackCooldown > 0) return;
+    if (p.animState === 'tribulation' || p.animState === 'dead' || p.attackCooldown > 0 || this.nascentSoulActive || this.activeEncounter) return;
 
     this.cancelGathering();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
     const wasFlying = p.isFlying;
     if (wasFlying) this.landFromFlight(true);
     const cancelledMeditate = p.animState === 'meditate';
@@ -1455,16 +1714,17 @@ export class TopDownXianxiaEngine {
     p.animDuration = isThirdHit ? 0.26 : 0.19;
     p.animTimer = p.animDuration;
 
-    const aimRange = this.sectId === 'thunder' ? 330 : 260;
+    const reachMult = getSkillReachMultiplier(this.realmLevel, this.kimDanGrade);
+    const aimRange = Math.round((this.sectId === 'thunder' ? 330 : 260) * reachMult);
     const aimAngle = this.getAutoAimAngle(aimRange);
     p.aimAngle = aimAngle;
     p.facing = vectorToDirection4(Math.cos(aimAngle), Math.sin(aimAngle), p.facing);
 
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+    const derived = this.getPlayerDerived();
     const realm = getRealmConfig(this.realmLevel);
 
-    // Synchronize Towering Dharma Avatar swing whenever Ultimate Domain is active!
-    const dharmaActive = p.domainTimer > 0;
+    // Synchronize Towering Dharma Avatar swing ONLY when Hóa Thần+ (or Tán Tiên) AND Ultimate Domain active!
+    const dharmaActive = p.domainTimer > 0 && hasDharmaAvatarUnlocked(this.realmLevel, this.hasAscended);
     if (dharmaActive) {
       p.dharmaSwingDuration = 0.34;
       p.dharmaSwingTimer = 0.34;
@@ -1579,7 +1839,7 @@ export class TopDownXianxiaEngine {
       }
 
       const baseDmg = isThirdHit ? 42 : p.comboStep === 1 ? 28 : 25;
-      const reach = isThirdHit ? 116 : 96;
+      const reach = Math.round((isThirdHit ? 116 : 96) * reachMult);
       const slamX = p.x + Math.cos(aimAngle) * (isThirdHit ? 26 : 16);
       const slamY = p.y + Math.sin(aimAngle) * (isThirdHit ? 26 : 16);
 
@@ -1671,7 +1931,8 @@ export class TopDownXianxiaEngine {
     }
 
     const baseDmg = isThirdHit ? 36 : p.comboStep === 1 ? 24 : 22;
-    const reach = isThirdHit ? 96 : 78;
+    const reach = Math.round((isThirdHit ? 96 : 78) * reachMult);
+    const kimDanColor = this.kimDanGrade && this.realmLevel >= 2 ? KIM_DAN_GRADES[this.kimDanGrade].auraColor : realm.auraPrimary;
 
     this.audio.playSlash(((p.comboStep + 1) as 1 | 2 | 3));
     this.vfx.addSlash(
@@ -1679,7 +1940,7 @@ export class TopDownXianxiaEngine {
       p.y + Math.sin(aimAngle) * (isThirdHit ? 8 : 15),
       aimAngle,
       reach * (isThirdHit ? 0.72 : 0.68),
-      isThirdHit ? '#facc15' : realm.auraPrimary,
+      isThirdHit ? '#facc15' : kimDanColor,
       isThirdHit ? '#5eead4' : '#ffffff',
       isThirdHit ? 'spin360' : p.comboStep === 1 ? 'right' : 'left'
     );
@@ -1810,7 +2071,7 @@ export class TopDownXianxiaEngine {
   public triggerSkill(skillId: SkillId): void {
     if (this.phase !== 'playing') return;
     const p = this.player;
-    if (p.animState === 'tribulation' || p.animState === 'dead') return;
+    if (p.animState === 'tribulation' || p.animState === 'dead' || this.nascentSoulActive || this.activeEncounter) return;
 
     if (!isSkillUnlocked(skillId, this.realmLevel)) {
       const req = skillId === 'sword_rain' ? 'Trúc Cơ Kỳ' : 'Kim Đan Kỳ';
@@ -1819,31 +2080,38 @@ export class TopDownXianxiaEngine {
     }
 
     this.cancelGathering();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
     if (p.isFlying) this.landFromFlight(true);
     if (p.animState === 'meditate') p.animState = 'idle';
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+    const derived = this.getPlayerDerived();
+    const manEff = this.getManualEffects();
+    const reachMult = getSkillReachMultiplier(this.realmLevel, this.kimDanGrade);
     const realm = getRealmConfig(this.realmLevel);
+    const skillAccent = this.kimDanGrade && this.realmLevel >= 2 ? KIM_DAN_GRADES[this.kimDanGrade].auraColor : realm.auraPrimary;
 
     // -----------------------------------------------------------------------
     // SKILL 1 ('swords' slot)
     // -----------------------------------------------------------------------
     if (skillId === 'swords') {
-      if (p.cdSwords > 0 || p.mp < SKILL_MP_COSTS.swords) return;
+      const mpCost = Math.max(4, Math.round(SKILL_MP_COSTS.swords * manEff.mpCostMult));
+      if (p.cdSwords > 0 || p.mp < mpCost) return;
       p.cdSwords = SKILL_COOLDOWNS.swords;
-      p.mp -= SKILL_MP_COSTS.swords;
+      p.mp -= mpCost;
       p.animState = 'skill';
       p.animDuration = 0.28;
       p.animTimer = p.animDuration;
-      const aim = this.getAutoAimAngle(360);
+      const aim = this.getAutoAimAngle(Math.round(360 * reachMult));
       p.aimAngle = aim;
       p.facing = vectorToDirection4(Math.cos(aim), Math.sin(aim), p.facing);
 
       if (this.sectId === 'thunder') {
-        // Lôi Cầu Truy Kích — 3 slow homing AoE exploding lightning orbs!
-        const target = this.findNearestHostileEnemy(400);
+        // Lôi Cầu Truy Kích — 3 (+extraProjectiles) slow homing AoE exploding lightning orbs!
+        const orbCount = 3 + manEff.extraProjectiles;
+        const target = this.findNearestHostileEnemy(Math.round(400 * reachMult));
         this.audio.playThunder();
-        for (let i = 0; i < 3; i++) {
-          const spread = (i - 1) * 0.44;
+        for (let i = 0; i < orbCount; i++) {
+          const spread = (i - (orbCount - 1) / 2) * 0.36;
           const a = aim + spread;
           this.projectiles.push({
             id: this.nextId++,
@@ -1856,12 +2124,12 @@ export class TopDownXianxiaEngine {
             vy: Math.sin(a) * 225,
             speed: 245,
             damage: Math.round(32 * derived.attackMult),
-            radius: 15,
+            radius: Math.round(15 * reachMult),
             color: '#a855f7',
             life: 2.3,
             targetEnemyId: target?.id ?? null,
             homing: true,
-            aoeRadius: 78,
+            aoeRadius: Math.round(78 * reachMult),
           });
         }
         this.vfx.addRing(p.x, p.y, 48, '#c084fc', 0.32);
@@ -1871,39 +2139,43 @@ export class TopDownXianxiaEngine {
       }
 
       if (this.sectId === 'blade') {
-        // Liệt Hỏa Đao Mang — Huge piercing fiery crescent wave slicing through a line!
+        // Liệt Hỏa Đao Mang — Huge piercing fiery crescent wave (+extraProjectiles fan)!
         this.audio.playSlash(3);
-        this.projectiles.push({
-          id: this.nextId++,
-          fromPlayer: true,
-          fromRemote: false,
-          kind: 'blade_wave',
-          x: p.x + Math.cos(aim) * 24,
-          y: p.y + Math.sin(aim) * 24,
-          vx: Math.cos(aim) * 370,
-          vy: Math.sin(aim) * 370,
-          speed: 370,
-          damage: Math.round(48 * derived.attackMult),
-          radius: 38,
-          color: '#f97316',
-          life: 1.05,
-          targetEnemyId: null,
-          homing: false,
-          piercing: true,
-          hitIds: new Set<string>(),
-        });
+        const waveCount = 1 + (manEff.extraProjectiles > 0 ? 2 : 0);
+        for (let i = 0; i < waveCount; i++) {
+          const a = aim + (i - (waveCount - 1) / 2) * 0.24;
+          this.projectiles.push({
+            id: this.nextId++,
+            fromPlayer: true,
+            fromRemote: false,
+            kind: 'blade_wave',
+            x: p.x + Math.cos(a) * 24,
+            y: p.y + Math.sin(a) * 24,
+            vx: Math.cos(a) * 370,
+            vy: Math.sin(a) * 370,
+            speed: 370,
+            damage: Math.round(48 * derived.attackMult),
+            radius: Math.round(38 * reachMult),
+            color: '#f97316',
+            life: 1.05,
+            targetEnemyId: null,
+            homing: false,
+            piercing: true,
+            hitIds: new Set<string>(),
+          });
+        }
         this.vfx.addRing(p.x, p.y, 52, '#f97316', 0.3);
         this.vfx.addText(p.x, p.y - 38, 'LIỆT HỎA ĐAO MANG!', '#fed7aa', 12);
         this.emitHud(true);
         return;
       }
 
-      // Kiếm Tu: Ngự Kiếm Truy Hồn
-      const count = 3 + Math.min(2, this.realmLevel);
-      const target = this.findNearestHostileEnemy(380);
+      // Kiếm Tu: Ngự Kiếm Truy Hồn (+extraProjectiles from Vạn Kiếm Quyết!)
+      const count = 3 + Math.min(2, this.realmLevel) + manEff.extraProjectiles;
+      const target = this.findNearestHostileEnemy(Math.round(380 * reachMult));
       this.audio.playSkillSwords();
       for (let i = 0; i < count; i++) {
-        const spread = (i - (count - 1) / 2) * 0.28;
+        const spread = (i - (count - 1) / 2) * 0.25;
         const a = aim + spread;
         this.projectiles.push({
           id: this.nextId++,
@@ -1916,14 +2188,14 @@ export class TopDownXianxiaEngine {
           vy: Math.sin(a) * 380,
           speed: 410,
           damage: Math.round(28 * derived.attackMult),
-          radius: 14,
-          color: realm.auraPrimary,
+          radius: Math.round(14 * reachMult),
+          color: skillAccent,
           life: 1.5,
           targetEnemyId: target?.id ?? null,
           homing: true,
         });
       }
-      this.vfx.addRing(p.x, p.y, 44, realm.auraPrimary, 0.3);
+      this.vfx.addRing(p.x, p.y, 44, skillAccent, 0.3);
       this.emitHud(true);
       return;
     }
@@ -1932,9 +2204,10 @@ export class TopDownXianxiaEngine {
     // SKILL 2 ('sword_rain' slot — Trúc Cơ)
     // -----------------------------------------------------------------------
     if (skillId === 'sword_rain') {
-      if (p.cdSwordRain > 0 || p.mp < SKILL_MP_COSTS.sword_rain) return;
+      const mpCost = Math.max(6, Math.round(SKILL_MP_COSTS.sword_rain * manEff.mpCostMult));
+      if (p.cdSwordRain > 0 || p.mp < mpCost) return;
       p.cdSwordRain = SKILL_COOLDOWNS.sword_rain;
-      p.mp -= SKILL_MP_COSTS.sword_rain;
+      p.mp -= mpCost;
       p.animState = 'skill';
       p.animDuration = 0.32;
       p.animTimer = p.animDuration;
@@ -2003,9 +2276,10 @@ export class TopDownXianxiaEngine {
     // SKILL 3 ('thunder_chain' slot)
     // -----------------------------------------------------------------------
     if (skillId === 'thunder_chain') {
-      if (p.cdThunder > 0 || p.mp < SKILL_MP_COSTS.thunder_chain) return;
+      const mpCost = Math.max(5, Math.round(SKILL_MP_COSTS.thunder_chain * manEff.mpCostMult));
+      if (p.cdThunder > 0 || p.mp < mpCost) return;
       p.cdThunder = SKILL_COOLDOWNS.thunder_chain;
-      p.mp -= SKILL_MP_COSTS.thunder_chain;
+      p.mp -= mpCost;
       p.animState = 'skill';
       p.animDuration = 0.3;
       p.animTimer = p.animDuration;
@@ -2187,24 +2461,31 @@ export class TopDownXianxiaEngine {
       this.tryHitDpsSteleInRadius(p.x, p.y, 190, Math.round(35 * derived.attackMult), true);
 
       const dharma = getDharmaConfig(this.sectId);
+      const hasDharma = hasDharmaAvatarUnlocked(this.realmLevel, this.hasAscended);
       if (this.sectId === 'thunder') {
         this.showBanner(
-          dharma.name.toUpperCase(),
-          'Lôi Trì Lãnh Địa · Pháp Tướng giáng Thiên Lôi cường hóa mọi đòn đánh (6s)',
+          hasDharma ? dharma.name.toUpperCase() : 'LÔI TRÌ LÃNH ĐỊA!',
+          hasDharma
+            ? 'Lôi Trì Lãnh Địa · Pháp Tướng giáng Thiên Lôi cường hóa mọi đòn đánh (6s)'
+            : 'Triển khai Lôi Trì Lãnh Địa (6s) · Đạt Hóa Thần để hiện thân Pháp Tướng!',
           'violet',
           2.6
         );
       } else if (this.sectId === 'blade') {
         this.showBanner(
-          dharma.name.toUpperCase(),
-          'Huyết Ma Lãnh Địa · Pháp Tướng vung Đại Đao nổ sóng hỏa diễm (6s)',
+          hasDharma ? dharma.name.toUpperCase() : 'HUYẾT MA LÃNH ĐỊA!',
+          hasDharma
+            ? 'Huyết Ma Lãnh Địa · Pháp Tướng vung Đại Đao nổ sóng hỏa diễm (6s)'
+            : 'Triển khai Huyết Ma Lãnh Địa (6s) · Đạt Hóa Thần để hiện thân Pháp Tướng!',
           'crimson',
           2.6
         );
       } else {
         this.showBanner(
-          dharma.name.toUpperCase(),
-          'Kiếm Vực Thái Cực · Pháp Tướng phóng Cự Kiếm Khí mỗi nhát chém (6s)',
+          hasDharma ? dharma.name.toUpperCase() : 'KIẾM VỰC THÁI CỰC!',
+          hasDharma
+            ? 'Kiếm Vực Thái Cực · Pháp Tướng phóng Cự Kiếm Khí mỗi nhát chém (6s)'
+            : 'Triển khai Kiếm Vực Thái Cực (6s) · Đạt Hóa Thần để hiện thân Pháp Tướng!',
           'gold',
           2.6
         );
@@ -2363,18 +2644,37 @@ export class TopDownXianxiaEngine {
     return false;
   }
 
-  public triggerBreakthrough(): void {
+  public triggerBreakthrough(pillsToUse = 0): void {
     if (this.phase !== 'playing') return;
     if (!canBreakthrough(this.realmLevel, this.tuVi)) return;
     const p = this.player;
-    if (p.animState === 'tribulation' || p.animState === 'dead') return;
+    if (p.animState === 'tribulation' || p.animState === 'dead' || this.nascentSoulActive) return;
+
+    const clampedPills = Math.max(0, Math.min(2, Math.min(this.breakthroughPills, Math.floor(pillsToUse))));
+    this.breakthroughPills -= clampedPills;
+    this.pendingBreakthroughPills = clampedPills;
 
     this.cancelGathering();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
     this.landFromFlight(true);
     this.joyX = 0;
     this.joyY = 0;
     p.vx = 0;
     p.vy = 0;
+
+    // Chance to summon Heart Demon (Tâm Ma Kiếp) on major breakthroughs (to Kim Đan / Nguyên Anh / Hóa Thần)!
+    const heartChance = getHeartDemonChance(this.realmLevel);
+    if (!this.inSecretRealm && heartChance > 0 && !this.heartDemonEnemyId && Math.random() < heartChance) {
+      this.spawnHeartDemon();
+      this.persist();
+      this.emitHud(true);
+      return;
+    }
+
+    const chance = computeBreakthroughChance(this.realmLevel, clampedPills, this.getTotalLuck());
+    this.pendingBreakthroughSuccess = Math.random() * 100 < chance;
+
     p.facing = 'down';
     p.animState = 'tribulation';
     const strikes = getTribulationStrikeCount(this.realmLevel);
@@ -2386,12 +2686,84 @@ export class TopDownXianxiaEngine {
     const next = getNextRealmConfig(this.realmLevel);
     this.showBanner(
       'KIẾP VÂN TỤ TẬP · THIÊN KIẾP GIÁNG LÂM!',
-      `Vượt qua ${strikes} đạo Cửu Thiên Lôi Kiếp đột phá ${next?.name ?? 'Cảnh Giới Mới'}`,
+      `Tỷ lệ ${chance}% · Vượt ${strikes} đạo Thiên Lôi đột phá ${next?.name ?? 'Cảnh Giới Mới'}`,
       'violet',
       3.0
     );
     this.audio.playDomainExpansion();
+    this.persist();
     this.emitHud(true);
+  }
+
+  private spawnHeartDemon(): void {
+    const p = this.player;
+    const id = `heart_demon_${this.nextId++}`;
+    const derived = this.getPlayerDerived();
+    const spawnX = Math.max(96, Math.min(this.map.width - 96, p.x + 115));
+    const spawnY = Math.max(96, Math.min(this.map.height - 96, p.y + 12));
+    const hp = Math.round(derived.maxHp * 1.45);
+    this.enemies.push({
+      id,
+      kind: 'ghost_swordsman',
+      archetype: 'melee',
+      name: `Tâm Ma · ${p.name}`,
+      isBoss: false,
+      isElite: true,
+      isHeartDemon: true,
+      noRespawn: true,
+      homeX: spawnX,
+      homeY: spawnY,
+      patrolRadius: 260,
+      x: spawnX,
+      y: spawnY,
+      vx: 0,
+      vy: 0,
+      facing: 'left',
+      hp,
+      maxHp: hp,
+      speed: 148,
+      damage: Math.max(16, Math.round(derived.maxHp * 0.085)),
+      attackRange: 62,
+      preferredRange: 42,
+      aggroRange: 520,
+      windupDuration: 0.45,
+      tuViDrop: 45,
+      stoneDrop: 30,
+      radius: 19,
+      alive: true,
+      respawnTimer: 0,
+      hitFlashTimer: 0,
+      hitShakeTimer: 0,
+      damagedRevealTimer: 99,
+      kbVx: 0,
+      kbVy: 0,
+      stunTimer: 0,
+      rootTimer: 0,
+      slowTimer: 0,
+      talismanSealTimer: 0,
+      attackCooldown: 0.8,
+      combatPhase: 'idle',
+      attackAngle: Math.PI,
+      windupTimer: 0,
+      lungeTimer: 0,
+      lungeHitApplied: false,
+      bossSkillCycle: 0,
+      bossEnragedTriggered: false,
+      bossRoarTimer: 0,
+      patrolTargetX: spawnX,
+      patrolTargetY: spawnY,
+      patrolWait: 0,
+    });
+    this.heartDemonEnemyId = id;
+    this.vfx.addRing(spawnX, spawnY, 120, '#a855f7', 0.55, 0.22);
+    this.vfx.burst(spawnX, spawnY, 24, ['#581c87', '#c084fc', '#ef4444'], 50, 170, 3.8, true);
+    this.audio.playDomainExpansion();
+    this.showBanner(
+      'TÂM MA KIẾP XUẤT HIỆN!',
+      'Đánh bại Ảnh Phân Thân Tâm Ma để Đột Phá 100% & nâng cao phẩm chất Kim Đan!',
+      'crimson',
+      3.8
+    );
   }
 
   public interactNearbyNpc(): void {
@@ -2445,11 +2817,7 @@ export class TopDownXianxiaEngine {
     if (this.spiritStones < cost) return;
     this.spiritStones -= cost;
     this.upgrades = { ...this.upgrades, [id]: cur + 1 };
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
-    const hpDiff = derived.maxHp - this.player.maxHp;
-    this.player.maxHp = derived.maxHp;
-    this.player.maxMp = derived.maxMp;
-    if (hpDiff > 0) this.player.hp = Math.min(derived.maxHp, this.player.hp + hpDiff);
+    this.syncPlayerMaxStats(false);
     this.audio.playBreakthrough();
     this.persist();
     this.emitHud(true);
@@ -2462,6 +2830,416 @@ export class TopDownXianxiaEngine {
     if (kind === 'hp') this.hpPills += 1;
     else this.mpPills += 1;
     this.audio.playPickup(true);
+    this.persist();
+    this.emitHud(true);
+  }
+
+  public buyBreakthroughPill(): void {
+    if (this.spiritStones < BREAKTHROUGH_PILL_COST) return;
+    this.spiritStones -= BREAKTHROUGH_PILL_COST;
+    this.breakthroughPills += 1;
+    this.audio.playPickup(true);
+    this.vfx.addText(this.player.x, this.player.y - 38, '+1 Đan Phá Cảnh!', '#fde047', 12);
+    this.persist();
+    this.emitHud(true);
+  }
+
+  public buyEnvResistPill(): void {
+    if (this.spiritStones < ENV_RESIST_PILL_COST) return;
+    this.spiritStones -= ENV_RESIST_PILL_COST;
+    this.envResistPills += 1;
+    this.audio.playPickup(true);
+    this.vfx.addText(this.player.x, this.player.y - 38, '+1 Đan Kháng Môi Trường!', '#5eead4', 12);
+    this.persist();
+    this.emitHud(true);
+  }
+
+  public useEnvResistPill(): void {
+    if (this.player.animState === 'dead' || this.envResistPills <= 0) return;
+    this.envResistPills -= 1;
+    this.envResistTimer = ENV_RESIST_BUFF_DURATION;
+    this.audio.playHeal();
+    this.vfx.addRing(this.player.x, this.player.y, 70, '#5eead4', 0.45, 0.16);
+    this.vfx.addText(this.player.x, this.player.y - 42, 'KHÁNG MÔI TRƯỜNG (90s)!', '#5eead4', 12);
+    this.persist();
+    this.emitHud(true);
+  }
+
+  public washSpiritRoot(): void {
+    const cost = this.spiritRootWashCount === 0 ? 0 : SPIRIT_ROOT_WASH_COST;
+    if (this.spiritStones < cost) return;
+    this.spiritStones -= cost;
+    this.spiritRootWashCount += 1;
+    const rolled = rollSpiritRootAndLuck();
+    this.spiritRoot = rolled.spiritRoot;
+    this.baseLuck = rolled.baseLuck;
+    this.syncPlayerMaxStats(false);
+    const cfg = getSpiritRootConfig(this.spiritRoot);
+    this.audio.playBreakthrough();
+    this.vfx.addRing(this.player.x, this.player.y, 95, cfg.color, 0.55, 0.2);
+    this.vfx.burst(this.player.x, this.player.y, 24, [cfg.color, '#fde047', '#ffffff'], 45, 160, 3.4, true);
+    this.showBanner(
+      `TẨY TỦY THÀNH CÔNG · ${cfg.name.toUpperCase()}!`,
+      `${cfg.rarityLabel} · Khí Vận ${this.getTotalLuck()} · ${cfg.description}`,
+      cfg.rarity === 'hon_don' ? 'gold' : cfg.rarity === 'bien_di' ? 'violet' : 'jade',
+      3.4
+    );
+    this.persist();
+    this.emitHud(true);
+  }
+
+  public enlightenQuickTuVi(): void {
+    const cost = 15;
+    if (this.spiritStones < cost) return;
+    this.spiritStones -= cost;
+    const gain = Math.round(140 * getSpiritRootConfig(this.spiritRoot).qiAbsorptionMult);
+    this.tuVi += gain;
+    this.audio.playHeal();
+    this.vfx.addRing(this.player.x, this.player.y, 72, '#fde047', 0.42, 0.16);
+    this.vfx.addText(this.player.x, this.player.y - 42, `BẾ QUAN LĨNH NGỘ · +${gain} TU VI!`, '#fde047', 12);
+    this.persist();
+    this.emitHud(true);
+  }
+
+  public toggleEquipManual(id: ManualId): void {
+    if (!this.ownedManuals.includes(id)) return;
+    const idx = this.equippedManuals.indexOf(id);
+    if (idx >= 0) {
+      this.equippedManuals.splice(idx, 1);
+      this.vfx.addText(this.player.x, this.player.y - 36, `Tháo ${MANUAL_CATALOG[id].name}`, '#cbd5e1', 11);
+    } else {
+      if (this.equippedManuals.length >= MAX_EQUIPPED_MANUALS) {
+        this.vfx.addText(this.player.x, this.player.y - 38, 'Đã đầy 3 ô Bí Kíp! Tháo bớt 1 cuốn.', '#fda4af', 11);
+        this.emitHud(true);
+        return;
+      }
+      this.equippedManuals.push(id);
+      this.vfx.addText(this.player.x, this.player.y - 38, `Vận chuyển ${MANUAL_CATALOG[id].name}!`, '#fde047', 12);
+      this.audio.playPickup(true);
+    }
+    this.syncPlayerMaxStats(false);
+    this.persist();
+    this.emitHud(true);
+  }
+
+  private grantManualDrop(preferHighTier = false): ManualId {
+    const id = rollManualDrop(this.ownedManuals, this.getTotalLuck(), preferHighTier);
+    const manual = MANUAL_CATALOG[id];
+    if (!this.ownedManuals.includes(id)) {
+      this.ownedManuals.push(id);
+      this.vfx.addText(this.player.x, this.player.y - 54, `NHẬN BÍ KÍP: ${manual.name}!`, manual.color, 13);
+      this.network.announceSystem(
+        'system',
+        `✦ Đạo hữu ${this.player.name} cơ duyên xảo hợp nhận được Ngọc Giản [${manual.qualityLabel}] ${manual.name}!`
+      );
+    } else {
+      // Duplicate manual converts cleanly into Spirit Stones + Tu Vi!
+      this.spiritStones += 45;
+      this.tuVi += 65;
+      this.vfx.addText(this.player.x, this.player.y - 54, `Trùng ${manual.name} → +45 LT +65 Tu Vi`, '#fde047', 12);
+    }
+    this.persist();
+    return id;
+  }
+
+  private findNearbyReadyRelic(): WorldRelicSpot | null {
+    if (this.inSecretRealm) return null;
+    const p = this.player;
+    const spots = getZoneRelicSpots(this.zoneId);
+    let best: WorldRelicSpot | null = null;
+    let bestDist = 92;
+    for (const s of spots) {
+      if ((this.relicRespawns.get(s.id) ?? 0) > 0) continue;
+      const d = Math.hypot(s.x - p.x, s.y - p.y);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  public startExploreRelic(): void {
+    if (this.phase !== 'playing' || this.inSecretRealm || this.exploringRelicId) return;
+    const p = this.player;
+    if (p.animState === 'tribulation' || p.animState === 'dead' || this.nascentSoulActive) return;
+    const relic = this.findNearbyReadyRelic();
+    if (!relic) return;
+    this.cancelGathering();
+    this.landFromFlight(true);
+    if (p.animState === 'meditate') p.animState = 'idle';
+    this.joyX = 0;
+    this.joyY = 0;
+    p.vx = 0;
+    p.vy = 0;
+    p.facing = vectorToDirection4(relic.x - p.x, relic.y - p.y, p.facing);
+    this.exploringRelicId = relic.id;
+    this.relicTimer = 0.02;
+    this.vfx.addRing(relic.x, relic.y, 64, '#facc15', 0.45, 0.16);
+    this.audio.playPickup(false);
+    this.emitHud(true);
+  }
+
+  public chooseEncounterOption(choiceId: string): void {
+    if (!this.activeEncounter) return;
+    const ev = this.activeEncounter;
+    this.activeEncounter = null;
+    const res = resolveEncounterChoice(ev.id, choiceId, this.getTotalLuck(), this.spiritStones);
+
+    if (typeof res.stonesDelta === 'number' && res.stonesDelta !== 0) {
+      this.spiritStones = Math.max(0, this.spiritStones + res.stonesDelta);
+    }
+    if (typeof res.tuViDelta === 'number' && res.tuViDelta !== 0) {
+      this.tuVi = Math.max(0, this.tuVi + res.tuViDelta);
+    }
+    if (typeof res.luckDelta === 'number' && res.luckDelta !== 0) {
+      this.baseLuck = clampLuck(this.baseLuck + res.luckDelta);
+    }
+    if (typeof res.hpDeltaPct === 'number' && res.hpDeltaPct !== 0) {
+      const delta = Math.round(this.player.maxHp * res.hpDeltaPct);
+      this.player.hp = Math.max(Math.round(this.player.maxHp * 0.15), Math.min(this.player.maxHp, this.player.hp + delta));
+    }
+    if (res.grantBreakthroughPills) {
+      this.breakthroughPills += res.grantBreakthroughPills;
+    }
+    if (res.grantEnvPills) {
+      this.envResistPills += res.grantEnvPills;
+    }
+    if (res.grantManual) {
+      this.grantManualDrop(Boolean(res.preferHighManual));
+    }
+    if (res.spawnPursuer) {
+      this.spawnEliteGuardianNearPlayer(res.spawnPursuer.name, res.spawnPursuer.hpMult, true);
+    }
+
+    this.showBanner(res.headline.toUpperCase(), res.detail, res.tone, 3.6);
+    this.audio.playBreakthrough();
+    this.persist();
+    this.emitHud(true);
+  }
+
+  private spawnEliteGuardianNearPlayer(name: string, hpMult: number, guaranteedRareDrop: boolean): void {
+    const p = this.player;
+    const sx = Math.max(100, Math.min((this.inSecretRealm ? SECRET_REALM_SIZE : this.map.width) - 100, p.x + 110));
+    const sy = Math.max(100, Math.min((this.inSecretRealm ? SECRET_REALM_SIZE : this.map.height) - 100, p.y + 18));
+    const baseKind = this.zoneConfig.monsterSpawns[0]?.kind ?? 'sword_golem';
+    const st = getEnemyStats(baseKind);
+    const hp = Math.round(st.hp * hpMult * (1 + this.realmLevel * 0.35));
+    this.enemies.push({
+      id: `elite_${this.nextId++}`,
+      kind: baseKind,
+      archetype: 'melee',
+      name,
+      isBoss: false,
+      isElite: true,
+      guaranteedRareDrop,
+      noRespawn: true,
+      homeX: sx,
+      homeY: sy,
+      patrolRadius: 240,
+      x: sx,
+      y: sy,
+      vx: 0,
+      vy: 0,
+      facing: 'left',
+      hp,
+      maxHp: hp,
+      speed: st.speed * 1.08,
+      damage: Math.round(st.damage * 1.15),
+      attackRange: 58,
+      preferredRange: 40,
+      aggroRange: 480,
+      windupDuration: 0.48,
+      tuViDrop: Math.round(st.tuVi * 2.5),
+      stoneDrop: Math.round(st.stones * 2.5),
+      radius: st.radius + 3,
+      alive: true,
+      respawnTimer: 0,
+      hitFlashTimer: 0,
+      hitShakeTimer: 0,
+      damagedRevealTimer: 99,
+      kbVx: 0,
+      kbVy: 0,
+      stunTimer: 0,
+      rootTimer: 0,
+      slowTimer: 0,
+      talismanSealTimer: 0,
+      attackCooldown: 0.9,
+      combatPhase: 'idle',
+      attackAngle: Math.PI,
+      windupTimer: 0,
+      lungeTimer: 0,
+      lungeHitApplied: false,
+      bossSkillCycle: 0,
+      bossEnragedTriggered: false,
+      bossRoarTimer: 0,
+      patrolTargetX: sx,
+      patrolTargetY: sy,
+      patrolWait: 0,
+    });
+    this.vfx.addRing(sx, sy, 92, '#facc15', 0.48, 0.2);
+  }
+
+  public enterSecretRealm(): void {
+    if (this.phase !== 'playing' || this.inSecretRealm || !this.activeRift) return;
+    const p = this.player;
+    if (Math.hypot(p.x - this.activeRift.x, p.y - this.activeRift.y) > 125) return;
+
+    this.cancelGathering();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
+    this.landFromFlight(true);
+    this.secretRealmReturn = { zoneId: this.zoneId, x: p.x, y: p.y };
+    this.savedOverworldEnemies = this.enemies;
+    this.activeRift = null;
+    this.inSecretRealm = true;
+    this.projectiles = [];
+    this.drops = [];
+    this.bossTelegraphs = [];
+    this.groundHazards = [];
+    this.relicTrapCircles = [];
+    this.secretRealmChests = createSecretRealmChests();
+
+    // Place player at southern arrival gate of 1400x1400 Secret Realm Arena!
+    p.x = SECRET_REALM_SIZE * 0.5;
+    p.y = SECRET_REALM_SIZE - 220;
+    p.vx = 0;
+    p.vy = 0;
+    p.facing = 'up';
+    p.invulnTimer = 1.6;
+    this.pet = createCompanionPet(this.petKind, p.x, p.y);
+
+    // Spawn 4 Elite Guardians protecting the 4 Secret Realm chests
+    const baseKind = this.zoneConfig.monsterSpawns[0]?.kind ?? 'sword_golem';
+    const st = getEnemyStats(baseKind);
+    const eliteCoords = [
+      { x: 430, y: 450, name: 'Tinh Anh · Cổ Trận Thủ Vệ' },
+      { x: 970, y: 450, name: 'Tinh Anh · Bí Cảnh Kiếm Nô' },
+      { x: 430, y: 920, name: 'Tinh Anh · Huyền Thạch Cự Thú' },
+      { x: 970, y: 920, name: 'Tinh Anh · Tàn Hồn Đạo Quân' },
+    ];
+    this.enemies = eliteCoords.map((ec, i) => {
+      const hp = Math.round(st.hp * 1.8 * (1 + this.realmLevel * 0.25));
+      return {
+        id: `sr_elite_${i}_${this.nextId++}`,
+        kind: baseKind,
+        archetype: i % 2 === 0 ? 'melee' : 'ranged',
+        name: ec.name,
+        isBoss: false,
+        isElite: true,
+        guaranteedRareDrop: i === 0,
+        noRespawn: true,
+        homeX: ec.x,
+        homeY: ec.y,
+        patrolRadius: 180,
+        x: ec.x,
+        y: ec.y,
+        vx: 0,
+        vy: 0,
+        facing: 'down',
+        hp,
+        maxHp: hp,
+        speed: st.speed * 1.05,
+        damage: Math.round(st.damage * 1.1),
+        attackRange: i % 2 === 0 ? 56 : 230,
+        preferredRange: i % 2 === 0 ? 38 : 170,
+        aggroRange: 380,
+        windupDuration: 0.52,
+        tuViDrop: Math.round(st.tuVi * 2.4),
+        stoneDrop: Math.round(st.stones * 2.4),
+        radius: st.radius + 3,
+        alive: true,
+        respawnTimer: 0,
+        hitFlashTimer: 0,
+        hitShakeTimer: 0,
+        damagedRevealTimer: 0,
+        kbVx: 0,
+        kbVy: 0,
+        stunTimer: 0,
+        rootTimer: 0,
+        slowTimer: 0,
+        talismanSealTimer: 0,
+        attackCooldown: 0.9,
+        combatPhase: 'idle',
+        attackAngle: Math.PI * 0.5,
+        windupTimer: 0,
+        lungeTimer: 0,
+        lungeHitApplied: false,
+        bossSkillCycle: 0,
+        bossEnragedTriggered: false,
+        bossRoarTimer: 0,
+        patrolTargetX: ec.x,
+        patrolTargetY: ec.y,
+        patrolWait: 0,
+      };
+    });
+
+    this.snapCameraToPlayer();
+    this.audio.playDomainExpansion();
+    this.showBanner(
+      'TIẾN VÀO BÍ CẢNH KHÔNG GIAN!',
+      'Đấu trường 1400×1400px · Mở 4 Bảo Rương & hạ Tinh Anh nhận Bí Kíp quý!',
+      'violet',
+      3.5
+    );
+    this.emitHud(true);
+  }
+
+  public openSecretChest(): void {
+    if (!this.inSecretRealm) return;
+    const p = this.player;
+    const chest = this.secretRealmChests.find(
+      (c) => !c.opened && Math.hypot(c.x - p.x, c.y - p.y) <= 90
+    );
+    if (!chest) return;
+    chest.opened = true;
+    const stoneBonus = Math.round((45 + Math.floor(Math.random() * 25)) * (1 + this.getManualEffects().stoneDropBonus));
+    const tuViBonus = 85;
+    this.spiritStones += stoneBonus;
+    this.tuVi += tuViBonus;
+    this.vfx.addRing(chest.x, chest.y, 72, '#facc15', 0.48, 0.18);
+    this.vfx.burst(chest.x, chest.y - 8, 22, ['#facc15', '#c084fc', '#5eead4', '#ffffff'], 45, 165, 3.5, true);
+    this.audio.playBreakthrough();
+
+    if (chest.id === 'sr_chest_2' || Math.random() < 0.45) {
+      this.grantManualDrop(true);
+    } else {
+      this.breakthroughPills += 1;
+      this.vfx.addText(p.x, p.y - 46, `+${stoneBonus} LT · +${tuViBonus} Tu Vi · +1 Đan Phá Cảnh!`, '#fde047', 12);
+    }
+    this.persist();
+    this.emitHud(true);
+  }
+
+  public exitSecretRealm(): void {
+    if (!this.inSecretRealm) return;
+    const ret = this.secretRealmReturn ?? {
+      zoneId: this.zoneId,
+      x: this.zoneConfig.playerSpawnAtTown.x,
+      y: this.zoneConfig.playerSpawnAtTown.y,
+    };
+    this.inSecretRealm = false;
+    this.secretRealmReturn = null;
+    this.secretRealmChests = [];
+    this.projectiles = [];
+    this.drops = [];
+    this.bossTelegraphs = [];
+    this.groundHazards = [];
+    if (this.savedOverworldEnemies.length > 0) {
+      this.enemies = this.savedOverworldEnemies;
+      this.savedOverworldEnemies = [];
+    } else {
+      this.spawnAllWorldEnemies();
+    }
+    this.player.x = ret.x;
+    this.player.y = ret.y;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.player.invulnTimer = 1.6;
+    this.pet = createCompanionPet(this.petKind, this.player.x, this.player.y);
+    this.snapCameraToPlayer();
+    this.audio.playHeal();
+    this.showBanner('RỜI KHỎI BÍ CẢNH KHÔNG GIAN', `Trở lại vị trí cũ tại ${this.zoneConfig.name}`, 'jade', 2.4);
     this.persist();
     this.emitHud(true);
   }
@@ -2732,22 +3510,285 @@ export class TopDownXianxiaEngine {
       );
     }
     this.updateResources(dt);
+    this.updateCultivationDepthSystems(dt);
     this.updateActiveFormation(dt);
     this.updateCompanionPet(dt);
     this.updateCamera(dt);
     this.updateEnemies(dt);
     this.updateBossTelegraphs(dt);
     this.updateGroundHazards(dt);
-    this.updatePropAmbientParticles(dt);
-    this.updateNetworkAndBotCombat(dt);
+    if (!this.inSecretRealm) {
+      this.updatePropAmbientParticles(dt);
+      this.updateNetworkAndBotCombat(dt);
+    }
     this.updateSwordRainZones(dt);
     this.updateFallingSwords(dt);
     this.updateProjectiles(dt);
     this.updateDrops(dt);
-    this.wildlife.update(dt, this.player.x, this.player.y, this.worldTime);
+    if (!this.inSecretRealm) {
+      this.wildlife.update(dt, this.player.x, this.player.y, this.worldTime);
+    }
     this.vfx.update(dt);
     const pRegion = getRegionAt(this.player.x, this.player.y, this.zoneId);
-    this.updateAmbientParticles(dt, pRegion.ambient);
+    this.updateAmbientParticles(dt, this.inSecretRealm ? 'celestial_starlight' : pRegion.ambient);
+  }
+
+  private updateCultivationDepthSystems(dt: number): void {
+    const p = this.player;
+    const manEff = this.getManualEffects();
+
+    // 1. Timers: Environmental Resist Buff, Nascent Soul CD/Active, Qi Deviation Smoke
+    if (this.envResistTimer > 0) {
+      this.envResistTimer = Math.max(0, this.envResistTimer - dt);
+    }
+    if (this.nascentSoulCooldown > 0) {
+      this.nascentSoulCooldown = Math.max(0, this.nascentSoulCooldown - dt);
+    }
+    if (this.nascentSoulActive) {
+      this.nascentSoulTimer -= dt;
+      p.invulnTimer = Math.max(p.invulnTimer, 0.35);
+      if (Math.random() < 0.4) {
+        this.vfx.spawnParticle(
+          p.x + (Math.random() - 0.5) * 14,
+          p.y - 16 + (Math.random() - 0.5) * 10,
+          (Math.random() - 0.5) * 28,
+          -20 - Math.random() * 25,
+          2.6,
+          Math.random() > 0.5 ? '#fde047' : '#c084fc',
+          0.35,
+          true,
+          8,
+          0
+        );
+      }
+      if (this.nascentSoulTimer <= 0) {
+        this.nascentSoulActive = false;
+        this.nascentSoulTimer = 0;
+        p.hp = Math.max(1, Math.round(p.maxHp * NASCENT_SOUL_REBIRTH_HP_RATIO));
+        p.invulnTimer = 1.4;
+        this.vfx.addRing(p.x, p.y, 125, '#fde047', 0.55, 0.22);
+        this.vfx.burst(p.x, p.y - 12, 28, ['#fde047', '#c084fc', '#5eead4', '#ffffff'], 60, 195, 3.6, true);
+        this.vfx.addText(p.x, p.y - 46, `TÁI TẠO NHỤC THÂN · +${p.hp} HP!`, '#fde047', 13);
+        this.audio.playBreakthrough();
+        this.emitHud(true);
+      }
+    }
+
+    if (this.qiDeviationTimer > 0) {
+      const cureRate = p.animState === 'meditate' ? (manEff.meditateMultBonus > 0 ? 4.5 : 2.8) : 1.0;
+      this.qiDeviationTimer = Math.max(0, this.qiDeviationTimer - dt * cureRate);
+      this.qiDeviationSmokeTick -= dt;
+      if (this.qiDeviationSmokeTick <= 0) {
+        this.qiDeviationSmokeTick = 0.14;
+        this.vfx.spawnParticle(
+          p.x + (Math.random() - 0.5) * 18,
+          p.y - 12,
+          (Math.random() - 0.5) * 18,
+          -28 - Math.random() * 22,
+          3.4,
+          Math.random() > 0.45 ? '#a855f7' : '#581c87',
+          0.55,
+          false,
+          4,
+          0
+        );
+      }
+      if (this.qiDeviationTimer <= 0) {
+        this.vfx.addText(p.x, p.y - 40, 'ĐÃ ĐIỀU TỨC HÓA GIẢI TẨU HỎA!', '#5eead4', 12);
+        this.emitHud(true);
+      }
+    }
+
+    // 2. Hidden Relics Respawn & Exploration Channel (1.5s)
+    for (const [id, rem] of this.relicRespawns.entries()) {
+      const next = rem - dt;
+      if (next <= 0) this.relicRespawns.delete(id);
+      else this.relicRespawns.set(id, next);
+    }
+    if (this.exploringRelicId) {
+      const spots = getZoneRelicSpots(this.zoneId);
+      const relic = spots.find((s) => s.id === this.exploringRelicId);
+      if (!relic || this.inSecretRealm || p.animState === 'dead' || Math.hypot(relic.x - p.x, relic.y - p.y) > 105) {
+        this.exploringRelicId = null;
+        this.relicTimer = 0;
+        this.emitHud(true);
+      } else {
+        this.relicTimer += dt;
+        if (Math.random() < 0.4) {
+          this.vfx.spawnParticle(
+            relic.x + (Math.random() - 0.5) * 26,
+            relic.y - 14,
+            (p.x - relic.x) * 1.6,
+            (p.y - relic.y) * 1.6 - 16,
+            2.6,
+            '#facc15',
+            0.42,
+            true,
+            6,
+            0
+          );
+        }
+        if (this.relicTimer >= RELIC_EXPLORE_DURATION) {
+          this.exploringRelicId = null;
+          this.relicTimer = 0;
+          this.relicRespawns.set(relic.id, RELIC_RESPAWN_SECONDS);
+          const outcome = resolveRelicOutcome(this.getTotalLuck());
+          if (outcome === 'great_fortune') {
+            this.spiritStones += 45;
+            this.breakthroughPills += 1;
+            const manualId = this.grantManualDrop(true);
+            const manual = MANUAL_CATALOG[manualId];
+            this.vfx.addRing(relic.x, relic.y, 110, '#facc15', 0.55, 0.22);
+            this.vfx.burst(relic.x, relic.y - 10, 26, ['#fde047', '#c084fc', '#ffffff'], 55, 190, 3.6, true);
+            this.showBanner(
+              'CƠ DUYÊN LỚN · DI TÍCH CỔ TU SĨ!',
+              `Nhận Ngọc Giản [${manual.name}], +1 Đan Phá Cảnh & +45 Linh Thạch!`,
+              'gold',
+              3.6
+            );
+            this.audio.playBreakthrough();
+          } else if (outcome === 'ancient_trap') {
+            this.relicTrapCircles.push({
+              x: p.x,
+              y: p.y,
+              radius: 98,
+              timer: 1.25,
+              maxTimer: 1.25,
+              damage: Math.max(24, Math.round(p.maxHp * 0.22)),
+            });
+            this.showBanner(
+              'BẪY CỔ TRẬN KÍCH HOẠT!',
+              'Mau dùng Thuấn Bộ né khỏi vòng đỏ trong 1.2 giây!',
+              'crimson',
+              2.6
+            );
+            this.audio.playBossRoar();
+          } else {
+            this.spawnEliteGuardianNearPlayer('Tàn Hồn Cổ Tu Sĩ (Tinh Anh)', 1.9, true);
+            this.showBanner(
+              'ĐÁNH THỨC THỦ HỘ DI TÍCH!',
+              'Tàn Hồn Cổ Tu Sĩ tỉnh giấc! Hạ gục chắc chắn rơi Bí Kíp & Đan Phá Cảnh!',
+              'violet',
+              3.4
+            );
+            this.audio.playBossRoar();
+          }
+          this.persist();
+          this.emitHud(true);
+        }
+      }
+    }
+
+    // 3. Ancient Relic Red-Telegraph Trap Detonations
+    for (let i = this.relicTrapCircles.length - 1; i >= 0; i--) {
+      const t = this.relicTrapCircles[i];
+      t.timer -= dt;
+      if (t.timer <= 0) {
+        this.relicTrapCircles.splice(i, 1);
+        this.vfx.addRing(t.x, t.y, t.radius, '#ef4444', 0.45, 0.24);
+        this.vfx.burst(t.x, t.y, 20, ['#ef4444', '#f97316', '#fde047'], 55, 190, 3.5, true);
+        this.audio.playThunder();
+        if (Math.hypot(p.x - t.x, p.y - t.y) <= t.radius) {
+          this.damageLocalPlayer(t.damage, true);
+        } else {
+          this.vfx.addText(p.x, p.y - 42, 'NÉ BẪY CỔ TRẬN THÀNH CÔNG!', '#5eead4', 12);
+        }
+      }
+    }
+
+    // 4. Spatial Rift Spawner (every 90–120s outside Secret Realm, 60s duration)
+    if (!this.inSecretRealm) {
+      if (this.activeRift) {
+        this.activeRift.timeLeft -= dt;
+        if (this.activeRift.timeLeft <= 0) {
+          this.activeRift = null;
+          this.riftSpawnTimer =
+            RIFT_SPAWN_MIN_INTERVAL + Math.random() * (RIFT_SPAWN_MAX_INTERVAL - RIFT_SPAWN_MIN_INTERVAL);
+          this.network.announceSystem('system', '✦ Vết Nứt Bí Cảnh Không Gian đã khép lại.');
+          this.emitHud(true);
+        }
+      } else {
+        this.riftSpawnTimer -= dt;
+        if (this.riftSpawnTimer <= 0) {
+          const pos = pickRiftSpawnPosition(this.zoneId);
+          this.activeRift = { x: pos.x, y: pos.y, timeLeft: RIFT_DURATION };
+          this.network.announceSystem(
+            'boss',
+            `✦ Vết Nứt Bí Cảnh Không Gian vừa xuất hiện tại ${this.zoneConfig.name}! Mau xem Minimap tiến vào đoạt bảo (tồn tại 60s)!`
+          );
+          this.showBanner(
+            'VẾT NỨT BÍ CẢNH XUẤT HIỆN!',
+            'Xoáy tím đã hiện trên Minimap · Tiến vào đấu trường Bí Cảnh trong 60 giây!',
+            'violet',
+            3.5
+          );
+          this.audio.playDomainExpansion();
+          this.emitHud(true);
+        }
+      }
+    }
+
+    // 5. Random Field Exploration Kỳ Ngộ Encounter (outside safe zones)
+    if (this.encounterCooldown > 0) {
+      this.encounterCooldown = Math.max(0, this.encounterCooldown - dt);
+    }
+    const pRegion = getRegionAt(p.x, p.y, this.zoneId);
+    if (!this.inSecretRealm && !pRegion.isSafeZone && !this.activeEncounter && this.encounterCooldown <= 0 && !this.nascentSoulActive && p.animState !== 'tribulation') {
+      this.exploreEncounterTick -= dt;
+      if (this.exploreEncounterTick <= 0) {
+        this.exploreEncounterTick = 16;
+        if (Math.hypot(p.vx, p.vy) > 25 && Math.random() < 0.22) {
+          this.triggerRandomEncounter();
+        }
+      }
+    }
+
+    // 6. Environmental Hazards (Tuyệt Địa: Khu 2 Hàn Khí / Khu 3 Hỏa Độc / Khu 4 Chướng Khí)
+    const hazard = evaluateZoneEnvHazard(
+      this.zoneId,
+      pRegion.isSafeZone,
+      this.inSecretRealm,
+      this.realmLevel,
+      this.hasAscended,
+      this.envResistTimer,
+      p.isFlying
+    );
+    this.activeEnvHazard = hazard;
+    if (hazard && p.animState !== 'dead' && !this.nascentSoulActive && !this.activeEncounter) {
+      this.envHazardTick -= dt;
+      if (this.envHazardTick <= 0) {
+        this.envHazardTick = 2.5;
+        if (hazard.hpDrainPctPerTick > 0) {
+          const drain = Math.max(4, Math.round(p.maxHp * hazard.hpDrainPctPerTick));
+          p.hp = Math.max(1, p.hp - drain);
+          this.vfx.addText(
+            p.x,
+            p.y - 38,
+            `${hazard.kind === 'hoa_doc' ? 'Hỏa Độc' : 'Chướng Khí'} -${drain}`,
+            hazard.kind === 'hoa_doc' ? '#fb923c' : '#4ade80',
+            11
+          );
+        }
+        if (hazard.mpDrainPerTick > 0) {
+          p.mp = Math.max(0, p.mp - hazard.mpDrainPerTick);
+        }
+      }
+    } else {
+      this.envHazardTick = 2.0;
+    }
+  }
+
+  private triggerRandomEncounter(): void {
+    if (this.activeEncounter) return;
+    const ev = ENCOUNTER_EVENTS[Math.floor(Math.random() * ENCOUNTER_EVENTS.length)];
+    this.activeEncounter = ev;
+    this.encounterCooldown = 65;
+    this.joyX = 0;
+    this.joyY = 0;
+    this.player.vx = 0;
+    this.player.vy = 0;
+    this.audio.playPickup(true);
+    this.emitHud(true);
   }
 
   private updateAscensionRitual(dt: number): void {
@@ -2843,9 +3884,13 @@ export class TopDownXianxiaEngine {
 
   private updateLocalPlayer(dt: number): void {
     const p = this.player;
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+    const derived = this.getPlayerDerived();
+    const manEff = this.getManualEffects();
     p.maxHp = derived.maxHp;
     p.maxMp = derived.maxMp;
+    if (manEff.hpRegenPctPerSec > 0 && p.animState !== 'dead' && p.hp > 0 && p.hp < p.maxHp) {
+      p.hp = Math.min(p.maxHp, p.hp + p.maxHp * manEff.hpRegenPctPerSec * dt);
+    }
 
     p.attackCooldown = Math.max(0, p.attackCooldown - dt);
     p.comboResetTimer = Math.max(0, p.comboResetTimer - dt);
@@ -3075,7 +4120,11 @@ export class TopDownXianxiaEngine {
         dt
       );
       if (this.tribulationTimer <= 0) {
-        this.completeBreakthrough();
+        if (this.pendingBreakthroughSuccess) {
+          this.completeBreakthrough(false);
+        } else {
+          this.triggerQiDeviation();
+        }
       }
       return;
     }
@@ -3190,10 +4239,25 @@ export class TopDownXianxiaEngine {
       this.playerRootTimer = Math.max(0, this.playerRootTimer - dt);
     }
 
-    // 4. Smooth 8-Direction Free Movement (Ground OR Aerial Ngự Kiếm Phi Hành!)
-    const baseSpeed = BASE_MOVE_SPEED * (p.domainTimer > 0 ? 1.18 : 1);
-    const speed = p.isFlying ? baseSpeed * FLYING_SPEED_MULT : baseSpeed;
-    if (this.playerRootTimer > 0) {
+    // 4. Smooth 8-Direction Free Movement (Ground, Aerial Ngự Kiếm, OR high-speed Nguyên Anh escape!)
+    const envSlow = this.activeEnvHazard ? this.activeEnvHazard.slowMult : 1;
+    const qiDevSlow = this.qiDeviationTimer > 0 ? 0.88 : 1;
+    const baseSpeed =
+      BASE_MOVE_SPEED *
+      (p.domainTimer > 0 ? 1.18 : 1) *
+      (1 + manEff.moveSpeedBonus) *
+      envSlow *
+      qiDevSlow;
+    const speed = this.nascentSoulActive
+      ? baseSpeed * 2.05
+      : p.isFlying
+        ? baseSpeed * FLYING_SPEED_MULT
+        : baseSpeed;
+    if (this.activeEncounter) {
+      p.vx = 0;
+      p.vy = 0;
+      if (p.animTimer <= 0) p.animState = 'idle';
+    } else if (this.playerRootTimer > 0 && !this.nascentSoulActive) {
       // Bound by U Minh Xích Sắt spectral iron chains (Thuấn Bộ breaks free!)
       p.vx = 0;
       p.vy = 0;
@@ -3263,7 +4327,28 @@ export class TopDownXianxiaEngine {
     });
   }
 
-  private completeBreakthrough(): void {
+  private triggerQiDeviation(): void {
+    const p = this.player;
+    const cur = getRealmConfig(this.realmLevel);
+    this.tuVi = computeQiDeviationTuViAfterFail(this.tuVi, cur.tuViRequired);
+    this.qiDeviationTimer = QI_DEVIATION_DURATION;
+    p.hp = Math.max(Math.round(p.maxHp * 0.25), Math.round(p.hp * 0.72));
+    p.animState = 'idle';
+    this.shakeTrauma = 0.8;
+    this.vfx.addRing(p.x, p.y, 145, '#a855f7', 0.55, 0.22);
+    this.vfx.burst(p.x, p.y, 28, ['#581c87', '#a855f7', '#ef4444'], 50, 185, 4, false);
+    this.audio.playBossRoar();
+    this.showBanner(
+      'TẨU HỎA NHẬP MA · ĐỘT PHÁ THẤT BẠI!',
+      'Tổn hao 15% Tu Vi · Mau bấm [Tọa Thiền] để điều tức giải trừ khói tím!',
+      'crimson',
+      4.0
+    );
+    this.persist();
+    this.emitHud(true);
+  }
+
+  private completeBreakthrough(defeatedHeartDemon = false): void {
     const cur = getRealmConfig(this.realmLevel);
     const next = getNextRealmConfig(this.realmLevel);
     if (!next) {
@@ -3272,7 +4357,21 @@ export class TopDownXianxiaEngine {
     }
     this.tuVi = Math.max(0, this.tuVi - cur.tuViRequired);
     this.realmLevel = next.level;
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+
+    // Define Kim Đan Grade upon stepping into Kim Đan Kỳ (level 2)!
+    let gradeAnnouncement = '';
+    if (this.realmLevel === 2) {
+      this.kimDanGrade = determineKimDanGrade(
+        this.pendingBreakthroughPills,
+        this.getTotalLuck(),
+        defeatedHeartDemon
+      );
+      const gCfg = KIM_DAN_GRADES[this.kimDanGrade];
+      gradeAnnouncement = ` · Ngưng tụ [${gCfg.name}]!`;
+    }
+    this.pendingBreakthroughPills = 0;
+
+    const derived = this.getPlayerDerived();
     this.player.maxHp = derived.maxHp;
     this.player.maxMp = derived.maxMp;
     this.player.hp = derived.maxHp;
@@ -3284,16 +4383,19 @@ export class TopDownXianxiaEngine {
     this.audio.playBreakthrough();
     // Colossal Golden Ascension Pillar + Expanding Qi Shockwave!
     this.ascensionPillarTimer = 1.65;
-    this.ascensionPillarColor = next.auraPrimary;
+    this.ascensionPillarColor =
+      this.realmLevel === 2 && this.kimDanGrade
+        ? KIM_DAN_GRADES[this.kimDanGrade].auraColor
+        : next.auraPrimary;
     this.tribulationFlashAlpha = 0.72;
     this.shakeTrauma = 0.9;
     this.vfx.addRing(this.player.x, this.player.y, 240, '#fde047', 0.72, 0.22);
-    this.vfx.addRing(this.player.x, this.player.y, 175, next.auraPrimary, 0.62, 0.18);
+    this.vfx.addRing(this.player.x, this.player.y, 175, this.ascensionPillarColor, 0.62, 0.18);
     this.vfx.burst(
       this.player.x,
       this.player.y,
       44,
-      ['#fde047', next.auraPrimary, next.auraSecondary, '#ffffff'],
+      ['#fde047', this.ascensionPillarColor, next.auraSecondary, '#ffffff'],
       80,
       270,
       4.5,
@@ -3312,10 +4414,15 @@ export class TopDownXianxiaEngine {
       }
     }
 
-    this.showBanner(`ĐỘT PHÁ THÀNH CÔNG · ${next.name.toUpperCase()}!`, next.unlockSummary, 'gold', 3.6);
+    this.showBanner(
+      `ĐỘT PHÁ THÀNH CÔNG · ${next.name.toUpperCase()}!`,
+      `${next.unlockSummary}${gradeAnnouncement}`,
+      'gold',
+      3.8
+    );
     this.network.announceSystem(
       'system',
-      `✦ Thiên Kiếp tiêu tan! Chúc mừng đạo hữu ${this.player.name} độ kiếp thành công, tấn thăng cảnh giới ${next.name}!`
+      `✦ Thiên Kiếp tiêu tan! Chúc mừng đạo hữu ${this.player.name} độ kiếp thành công, tấn thăng ${next.name}${gradeAnnouncement}!`
     );
     this.network.sendChat(
       'Lý Trường Sinh',
@@ -3332,6 +4439,13 @@ export class TopDownXianxiaEngine {
     dy: number,
     radius: number
   ): void {
+    if (this.inSecretRealm) {
+      const minB = 96;
+      const maxB = SECRET_REALM_SIZE - 96;
+      entity.x = Math.max(minB, Math.min(maxB, entity.x + dx));
+      entity.y = Math.max(minB, Math.min(maxB, entity.y + dy));
+      return;
+    }
     // Axis-separated movement so player slides smoothly along riverbanks & trees
     const nextX = entity.x + dx;
     if (!isPointBlockedByTerrain(nextX, entity.y, this.map)) {
@@ -3354,6 +4468,13 @@ export class TopDownXianxiaEngine {
     dy: number,
     radius: number
   ): void {
+    if (this.inSecretRealm) {
+      const minB = 96;
+      const maxB = SECRET_REALM_SIZE - 96;
+      entity.x = Math.max(minB, Math.min(maxB, entity.x + dx));
+      entity.y = Math.max(minB, Math.min(maxB, entity.y + dy));
+      return;
+    }
     // Glides freely over rivers, streams, lotus ponds, rocks & bushes; still respects cliffs & tall halls!
     const nextX = entity.x + dx;
     if (!isPointBlockedByFlightTerrain(nextX, entity.y, this.map)) {
@@ -3390,7 +4511,8 @@ export class TopDownXianxiaEngine {
       return;
     }
 
-    this.gatherTimer += dt;
+    const manEff = this.getManualEffects();
+    this.gatherTimer += dt * manEff.gatherSpeedMult;
     if (Math.random() < 0.35) {
       const col = node.kind === 'spirit_herb_node' ? '#34d399' : '#38bdf8';
       this.vfx.spawnParticle(
@@ -3408,8 +4530,10 @@ export class TopDownXianxiaEngine {
     }
 
     if (this.gatherTimer >= RESOURCE_GATHER_DURATION) {
-      this.spiritStones += node.rewardStones;
-      this.tuVi += node.rewardTuVi;
+      const stones = Math.round(node.rewardStones * (1 + manEff.stoneDropBonus));
+      const tuViGain = Math.round(node.rewardTuVi * getSpiritRootConfig(this.spiritRoot).qiAbsorptionMult);
+      this.spiritStones += stones;
+      this.tuVi += tuViGain;
       this.resourceRespawns.set(node.id, RESOURCE_RESPAWN_SECONDS);
       this.gatheringNodeId = null;
       this.gatherTimer = 0;
@@ -3422,11 +4546,14 @@ export class TopDownXianxiaEngine {
       this.vfx.addText(
         p.x,
         p.y - 42,
-        `+${node.rewardStones} Linh Thạch · +${node.rewardTuVi} Tu Vi`,
+        `+${stones} Linh Thạch · +${tuViGain} Tu Vi`,
         '#fde047',
         12
       );
       this.audio.playPickup(true);
+      if (!this.activeEncounter && this.encounterCooldown <= 0 && Math.random() < 0.32) {
+        this.triggerRandomEncounter();
+      }
       this.persist();
       this.emitHud(true);
     }
@@ -3836,14 +4963,10 @@ export class TopDownXianxiaEngine {
   }
 
   private updateCamera(dt: number): void {
-    const targetX = Math.max(
-      0,
-      Math.min(this.map.width - this.viewW, this.player.x - this.viewW * 0.5)
-    );
-    const targetY = Math.max(
-      0,
-      Math.min(this.map.height - this.viewH, this.player.y - this.viewH * 0.5)
-    );
+    const worldW = this.inSecretRealm ? SECRET_REALM_SIZE : this.map.width;
+    const worldH = this.inSecretRealm ? SECRET_REALM_SIZE : this.map.height;
+    const targetX = Math.max(0, Math.min(Math.max(0, worldW - this.viewW), this.player.x - this.viewW * 0.5));
+    const targetY = Math.max(0, Math.min(Math.max(0, worldH - this.viewH), this.player.y - this.viewH * 0.5));
     const lerp = Math.min(1, dt * 7.5);
     this.cameraX += (targetX - this.cameraX) * lerp;
     this.cameraY += (targetY - this.cameraY) * lerp;
@@ -3852,10 +4975,17 @@ export class TopDownXianxiaEngine {
   private updateEnemies(dt: number): void {
     const p = this.player;
     const pRegion = getRegionAt(p.x, p.y, this.zoneId);
-    const remotes = this.network.getRemotePlayers();
+    const playerProtected =
+      (!this.inSecretRealm && pRegion.isSafeZone) ||
+      p.animState === 'dead' ||
+      this.nascentSoulActive ||
+      this.activeEncounter !== null;
+    const remotes = this.inSecretRealm ? [] : this.network.getRemotePlayers();
+    const zoneMobRealm = getZoneMonsterRealmLevel(this.zoneId);
 
     for (const e of this.enemies) {
       if (!e.alive) {
+        if (e.noRespawn) continue;
         e.respawnTimer -= dt;
         if (e.respawnTimer <= 0) {
           e.alive = true;
@@ -3903,6 +5033,21 @@ export class TopDownXianxiaEngine {
       e.slowTimer = Math.max(0, e.slowTimer - dt);
       e.talismanSealTimer = Math.max(0, e.talismanSealTimer - dt);
 
+      // Uy Áp Cảnh Giới (Hóa Thần+): normal monsters ≥2 realms weaker within 215px are slowed 35% & tremble!
+      const distToPlayer = Math.hypot(p.x - e.x, p.y - e.y);
+      e.isFearSuppressed = shouldSuppressEnemy(
+        this.realmLevel,
+        this.hasAscended,
+        zoneMobRealm,
+        e.isBoss,
+        Boolean(e.isElite),
+        distToPlayer
+      );
+
+      if (this.activeEncounter) {
+        continue;
+      }
+
       // Apply smooth knockback decay on normal monsters (Bosses resist knockback!)
       if (!e.isBoss && (Math.abs(e.kbVx) > 2 || Math.abs(e.kbVy) > 2)) {
         this.moveWithWorldCollision(e, e.kbVx * dt, e.kbVy * dt, e.radius * 0.8);
@@ -3931,7 +5076,10 @@ export class TopDownXianxiaEngine {
         continue;
       }
 
-      const effSpeed = e.speed * (e.slowTimer > 0 ? (e.isBoss ? 0.7 : 0.52) : 1);
+      const effSpeed =
+        e.speed *
+        (e.slowTimer > 0 ? (e.isBoss ? 0.7 : 0.52) : 1) *
+        (e.isFearSuppressed ? 0.65 : 1);
 
       // Active melee pounce/lunge phase
       if (e.combatPhase === 'lunge' && e.lungeTimer > 0) {
@@ -3956,10 +5104,10 @@ export class TopDownXianxiaEngine {
         if (!e.lungeHitApplied) {
           const hitRadius = e.kind === 'thunder_ape' ? e.radius + 46 : e.radius + 26;
           // Check local player hit
-          if (!pRegion.isSafeZone && p.animState !== 'dead') {
+          if (!playerProtected) {
             const dp = Math.hypot(p.x - e.x, p.y - e.y);
             if (dp <= hitRadius) {
-              this.damageLocalPlayer(e.damage);
+              this.damageLocalPlayer(e.damage, Boolean(e.isHeartDemon));
               e.lungeHitApplied = true;
             }
           }
@@ -4000,8 +5148,7 @@ export class TopDownXianxiaEngine {
       // Pick nearest valid combatant (player if outside safe zone, or nearby remote bot)
       let targetX = p.x;
       let targetY = p.y;
-      let targetDist =
-        pRegion.isSafeZone || p.animState === 'dead' ? 9999 : Math.hypot(p.x - e.x, p.y - e.y);
+      let targetDist = playerProtected && !e.isHeartDemon ? 9999 : distToPlayer;
 
       for (const r of remotes) {
         if (r.respawnTimer > 0) continue;
@@ -5297,7 +6444,8 @@ export class TopDownXianxiaEngine {
     crit: boolean,
     fromLocalPlayer: boolean,
     knockbackDir?: { x: number; y: number },
-    knockbackForce = 160
+    knockbackForce = 160,
+    allowExtraProc = true
   ): void {
     if (!e.alive) return;
     e.hp = Math.max(0, e.hp - amount);
@@ -5314,6 +6462,8 @@ export class TopDownXianxiaEngine {
     }
 
     if (fromLocalPlayer) {
+      const manEff = this.getManualEffects();
+      const rootCfg = getSpiritRootConfig(this.spiritRoot);
       this.audio.playHit(crit);
       this.vfx.addDamageNumber(e.x, e.y - (e.isBoss ? 54 : 30), amount, crit);
       this.vfx.burst(
@@ -5326,7 +6476,28 @@ export class TopDownXianxiaEngine {
         crit ? 3.5 : 3,
         true
       );
-      this.player.daoIntent = Math.min(100, this.player.daoIntent + (crit ? 6 : 3));
+      const daoGain = Math.round((crit ? 6 : 3) * (1 + manEff.daoIntentGainBonus));
+      this.player.daoIntent = Math.min(100, this.player.daoIntent + daoGain);
+
+      // Băng / Hỗn Độn Linh Căn slows hit target!
+      if (rootCfg.slowOnHit && e.slowTimer < 1.8) {
+        e.slowTimer = Math.max(e.slowTimer, 1.8);
+      }
+
+      // Thị Huyết Tâm Kinh: lifesteal 8% of damage dealt!
+      if (manEff.lifestealRatio > 0 && this.player.hp > 0 && this.player.hp < this.player.maxHp) {
+        const heal = Math.max(2, Math.round(amount * manEff.lifestealRatio));
+        this.player.hp = Math.min(this.player.maxHp, this.player.hp + heal);
+      }
+
+      // Cuồng Lôi Tâm Pháp: 20% chance to drop an extra Heavenly Lightning bolt on hit!
+      if (allowExtraProc && manEff.lightningProcChance > 0 && e.hp > 0 && Math.random() < manEff.lightningProcChance) {
+        const boltDmg = Math.max(12, Math.round(amount * 0.55));
+        this.vfx.addLightning(e.x, e.y - 210, e.x, e.y, '#c084fc', false, 0.28);
+        this.vfx.addRing(e.x, e.y, 44, '#fde047', 0.24, 0.12);
+        this.audio.playThunder();
+        this.damageEnemy(e, boltDmg, false, true, undefined, 0, false);
+      }
 
       if (crit) {
         this.hitstopTimer = Math.max(this.hitstopTimer, 0.034);
@@ -5355,11 +6526,35 @@ export class TopDownXianxiaEngine {
       if (fromLocalPlayer || (e.isBoss && this.bossDamageByPlayer > 0)) {
         this.monstersSlain += 1;
         if (!e.isBoss) this.advanceQuest('kill_monsters', 1);
-        this.spawnLoot(e.x, e.y, e.tuViDrop, e.stoneDrop, e.isBoss);
-        if (e.isBoss) {
+        const manEff = this.getManualEffects();
+        const rootMult = getSpiritRootConfig(this.spiritRoot).qiAbsorptionMult;
+        this.spawnLoot(
+          e.x,
+          e.y,
+          Math.round(e.tuViDrop * rootMult),
+          Math.round(e.stoneDrop * (1 + manEff.stoneDropBonus)),
+          e.isBoss
+        );
+
+        // Defeating Tâm Ma guarantees Breakthrough + improves Kim Đan grade!
+        if (e.isHeartDemon && this.heartDemonEnemyId === e.id) {
+          this.heartDemonEnemyId = null;
+          this.completeBreakthrough(true);
+          return;
+        }
+
+        if (e.guaranteedRareDrop) {
+          this.breakthroughPills += 1;
+          this.grantManualDrop(true);
+          this.vfx.addText(e.x, e.y - 36, '+1 Đan Phá Cảnh & Ngọc Giản!', '#fde047', 12);
+        } else if (e.isBoss) {
+          this.breakthroughPills += 1;
+          if (Math.random() < 0.65) {
+            this.grantManualDrop(true);
+          }
           this.showBanner(
             `TRẢM ${this.zoneConfig.bossName.split('·')[0].trim().toUpperCase()} THÀNH CÔNG!`,
-            `Nhận thưởng Tu Vi & Linh Thạch · Hồi sinh sau ${WORLD_BOSS_RESPAWN_SECONDS}s`,
+            `Nhận thưởng Tu Vi, Linh Thạch, Đan Phá Cảnh · Hồi sinh sau ${WORLD_BOSS_RESPAWN_SECONDS}s`,
             'gold',
             3.5
           );
@@ -5391,12 +6586,25 @@ export class TopDownXianxiaEngine {
     }
   }
 
-  private damageLocalPlayer(amount: number): void {
+  private damageLocalPlayer(amount: number, bypassSafeZone = false): void {
     const p = this.player;
-    if (p.invulnTimer > 0 || p.animState === 'dead' || p.animState === 'tribulation') return;
-    if (getRegionAt(p.x, p.y, this.zoneId).isSafeZone) return;
+    if (p.invulnTimer > 0 || p.animState === 'dead' || p.animState === 'tribulation' || this.nascentSoulActive || this.activeEncounter) return;
+    if (!bypassSafeZone && !this.inSecretRealm && getRegionAt(p.x, p.y, this.zoneId).isSafeZone) return;
 
-    let remaining = amount;
+    const derived = this.getPlayerDerived();
+    const manEff = this.getManualEffects();
+    let remaining = Math.max(1, Math.round(amount * (1 - derived.armorReduction)));
+
+    // Bất Diệt Kim Thân: thorns reflect 20% damage to nearest hostile attacker!
+    if (manEff.thornsRatio > 0) {
+      const attacker = this.findNearestHostileEnemy(185);
+      if (attacker) {
+        const reflect = Math.max(4, Math.round(amount * manEff.thornsRatio));
+        this.damageEnemy(attacker, reflect, false, true, undefined, 0, false);
+        this.vfx.addRing(p.x, p.y, 44, '#fbbf24', 0.2, 0.08);
+      }
+    }
+
     if (p.goldenBellTimer > 0) {
       const reduced = applyGoldenBellMitigation(remaining, true);
       if (reduced < remaining) {
@@ -5424,6 +6632,8 @@ export class TopDownXianxiaEngine {
     p.hitFlashTimer = 0.16;
     p.invulnTimer = 0.45;
     this.cancelGathering();
+    this.exploringRelicId = null;
+    this.relicTimer = 0;
     const wasMed = p.animState === 'meditate';
     if (wasMed) {
       p.animState = 'idle';
@@ -5434,6 +6644,28 @@ export class TopDownXianxiaEngine {
     this.audio.playHit(false);
 
     if (p.hp <= 0) {
+      // Nguyên Anh Xuất Khiếu (Nguyên Anh Kỳ 3+ · 60s CD): Body shatters, glowing Tiểu Nhân flies out invulnerable for 3.5s!
+      if (hasNascentSoulEscape(this.realmLevel, this.hasAscended) && this.nascentSoulCooldown <= 0) {
+        p.hp = 1;
+        p.isFlying = false;
+        p.flyHeight = 0;
+        p.invulnTimer = NASCENT_SOUL_DURATION + 0.5;
+        this.nascentSoulActive = true;
+        this.nascentSoulTimer = NASCENT_SOUL_DURATION;
+        this.nascentSoulCooldown = NASCENT_SOUL_COOLDOWN;
+        this.vfx.addRing(p.x, p.y, 140, '#c084fc', 0.55, 0.22);
+        this.vfx.burst(p.x, p.y - 10, 32, ['#fde047', '#c084fc', '#fb7185', '#ffffff'], 70, 220, 4, true);
+        this.audio.playDomainExpansion();
+        this.showBanner(
+          'NGUYÊN ANH XUẤT KHIẾU!',
+          'Miễn thương & tăng tốc chạy thoát 3.5 giây — Hết thời gian tự tái tạo thân xác (40% HP)!',
+          'violet',
+          3.4
+        );
+        this.emitHud(true);
+        return;
+      }
+
       p.animState = 'dead';
       this.joyX = 0;
       this.joyY = 0;
@@ -5571,11 +6803,19 @@ export class TopDownXianxiaEngine {
       margin: VIEWPORT_CULL_MARGIN,
     };
 
-    // 1. Visible Tilemap Ground Pass + Micro-Decals (strictly culled!)
-    this.renderVisibleTiles(ctx, camX, camY);
+    // 1. Visible Tilemap Ground Pass OR 1400x1400 Secret Realm Arena Floor!
+    if (this.inSecretRealm) {
+      drawSecretRealmArenaFloor(ctx, camX, camY, this.viewW, this.viewH, this.worldTime);
+      const elitesLeft = this.enemies.filter((e) => e.alive).length;
+      const chestsLeft = this.secretRealmChests.filter((c) => !c.opened).length;
+      drawSecretRealmExitPortal(ctx, SECRET_REALM_SIZE * 0.5, SECRET_REALM_SIZE - 140, elitesLeft === 0 && chestsLeft === 0, this.worldTime);
+    } else {
+      this.renderVisibleTiles(ctx, camX, camY);
+    }
 
     // 2. Permanent Sacred Altar Formation + Town Plaza Tụ Linh Trận (strictly culled!)
     if (
+      !this.inSecretRealm &&
       isInViewport(
         this.zoneConfig.bossAltarCenter.x,
         this.zoneConfig.bossAltarCenter.y,
@@ -5589,6 +6829,7 @@ export class TopDownXianxiaEngine {
       this.renderBossAltarFormation(ctx);
     }
     if (
+      !this.inSecretRealm &&
       this.zoneConfig.plazaFormationCenter &&
       this.zoneConfig.plazaFormationRadius &&
       isInViewport(
@@ -5613,6 +6854,7 @@ export class TopDownXianxiaEngine {
 
     // 2a. Zone 7 Đăng Tiên Cổ Trận (Glowing Golden Ancient Ascension Altar Formation!)
     if (
+      !this.inSecretRealm &&
       this.zoneConfig.ascensionAltarCenter &&
       isInViewport(
         this.zoneConfig.ascensionAltarCenter.x,
@@ -5733,7 +6975,75 @@ export class TopDownXianxiaEngine {
     const pad = VIEWPORT_CULL_MARGIN;
 
     const visibleLightningRods: Array<{ x: number; y: number }> = [];
-    for (let i = 0; i < this.map.props.length; i++) {
+    // Ancient Relic Red-Telegraph Trap Warning Rings
+    for (const trap of this.relicTrapCircles) {
+      const prog = Math.max(0, Math.min(1, 1 - trap.timer / Math.max(0.1, trap.maxTimer)));
+      ctx.save();
+      ctx.translate(trap.x, trap.y);
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.18)';
+      ctx.beginPath();
+      ctx.arc(0, 0, trap.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.36)';
+      ctx.beginPath();
+      ctx.arc(0, 0, trap.radius * prog, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.arc(0, 0, trap.radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    if (this.inSecretRealm) {
+      // Secret Realm Treasure Chests & Rare Herbs
+      for (const ch of this.secretRealmChests) {
+        const hl = !ch.opened && Math.hypot(ch.x - this.player.x, ch.y - this.player.y) <= 95;
+        drawables.push({
+          sortY: ch.y,
+          draw: (c) => drawSecretRealmChest(c, ch, this.worldTime, hl),
+        });
+        if (!ch.opened) {
+          nameplates.push({
+            id: `chest_${ch.id}`,
+            x: ch.x,
+            y: ch.y - 30,
+            width: ch.name.length * 5.2 + 18,
+            height: 15,
+            priority: 3,
+            text: `✦ ${ch.name}`,
+            color: ch.kind === 'rare_herb' ? '#86efac' : '#fde047',
+          });
+        }
+      }
+    } else {
+      // Hidden Ancient Relics / Caves (Di Tích / Động Phủ Cổ Tu Sĩ — culled!)
+      const nearRelic = this.findNearbyReadyRelic();
+      for (const rel of getZoneRelicSpots(this.zoneId)) {
+        if (!isInViewport(rel.x, rel.y, camX, camY, this.viewW, this.viewH, pad)) continue;
+        const resp = this.relicRespawns.get(rel.id) ?? 0;
+        const hl = nearRelic?.id === rel.id;
+        drawables.push({
+          sortY: rel.y,
+          draw: (c) => drawWorldRelicSpot(c, rel, resp, this.worldTime, hl),
+        });
+      }
+
+      // Active Swirling Purple Spatial Rift (Vết Nứt Bí Cảnh — culled!)
+      if (
+        this.activeRift &&
+        isInViewport(this.activeRift.x, this.activeRift.y, camX, camY, this.viewW, this.viewH, pad)
+      ) {
+        const rf = this.activeRift;
+        drawables.push({
+          sortY: rf.y,
+          draw: (c) => drawSpatialRift(c, rf.x, rf.y, rf.timeLeft, this.worldTime),
+        });
+      }
+    }
+
+    for (let i = 0; !this.inSecretRealm && i < this.map.props.length; i++) {
       const prop = this.map.props[i];
       if (!isInViewport(prop.x, prop.y, camX, camY, this.viewW, this.viewH, pad)) {
         continue;
@@ -5851,8 +7161,8 @@ export class TopDownXianxiaEngine {
     }
 
     // Gatherable Field Resources (Linh Thảo & Mỏ Linh Thạch — strictly culled!)
-    const nearbyRes = this.findNearbyReadyResource();
-    for (let i = 0; i < this.map.resources.length; i++) {
+    const nearbyRes = this.inSecretRealm ? null : this.findNearbyReadyResource();
+    for (let i = 0; !this.inSecretRealm && i < this.map.resources.length; i++) {
       const node = this.map.resources[i];
       if (!isInViewport(node.x, node.y, camX, camY, this.viewW, this.viewH, pad)) {
         continue;
@@ -5889,15 +7199,17 @@ export class TopDownXianxiaEngine {
     }
 
     // Stream Koi rendered on ground water layer (culled via viewport)
-    drawables.push({
-      sortY: 0,
-      draw: (c) => {
-        this.wildlife.drawWaterCritters(c, this.worldTime, 'stream', camX, camY, this.viewW, this.viewH);
-      },
-    });
+    if (!this.inSecretRealm) {
+      drawables.push({
+        sortY: 0,
+        draw: (c) => {
+          this.wildlife.drawWaterCritters(c, this.worldTime, 'stream', camX, camY, this.viewW, this.viewH);
+        },
+      });
+    }
 
     // Grounded Ambient Wildlife (including Zone 5 Linh Hồ Lôi Điện & perched Zone 6 Quạ Đêm)
-    for (const cr of this.wildlife.critters) {
+    for (const cr of this.inSecretRealm ? [] : this.wildlife.critters) {
       if (
         cr.kind === 'koi' ||
         cr.kind === 'butterfly' ||
@@ -5921,7 +7233,7 @@ export class TopDownXianxiaEngine {
     }
 
     // NPCs
-    for (const npc of this.zoneConfig.npcs) {
+    for (const npc of this.inSecretRealm ? [] : this.zoneConfig.npcs) {
       if (
         npc.x < camX - pad ||
         npc.x > camX + this.viewW + pad ||
@@ -5947,7 +7259,7 @@ export class TopDownXianxiaEngine {
         npc.role === 'boatman'
           ? '✦ Bến Linh Chu'
           : npc.role === 'sect_master'
-            ? '✦ Đổi Môn Phái'
+            ? '✦ Môn Phái & Tẩy Tủy'
             : npc.role === 'elder'
               ? hasClaimable
                 ? '★ Nhận Thưởng'
@@ -5982,23 +7294,31 @@ export class TopDownXianxiaEngine {
         sortY: e.y,
         draw: (c) => this.drawEnemy(c, e),
       });
-      const showHpBar = e.isBoss || e.hp < e.maxHp || e.damagedRevealTimer > 0;
+      const showHpBar = e.isBoss || e.isElite || e.hp < e.maxHp || e.damagedRevealTimer > 0;
       const by = Math.round(e.y - (e.isBoss ? 68 : 37));
-      const nameColor = e.isBoss ? '#fca5a5' : e.archetype === 'ranged' ? '#a7f3d0' : '#e2e8f0';
+      const nameColor = e.isHeartDemon
+        ? '#e879f9'
+        : e.isBoss
+          ? '#fca5a5'
+          : e.isElite
+            ? '#fde047'
+            : e.archetype === 'ranged'
+              ? '#a7f3d0'
+              : '#e2e8f0';
       nameplates.push({
         id: `enemy_${e.id}`,
         x: e.x,
         y: showHpBar ? by - 6 : by,
         width: e.name.length * 5.1 + 12,
         height: 15,
-        priority: e.isBoss ? 4 : 1,
+        priority: e.isBoss || e.isHeartDemon ? 4 : e.isElite ? 3 : 1,
         text: e.name,
         color: nameColor,
       });
     }
 
     // 7 Online Cultivators from NetworkManager
-    for (const r of this.network.getRemotePlayers()) {
+    for (const r of this.inSecretRealm ? [] : this.network.getRemotePlayers()) {
       if (r.respawnTimer > 0) continue;
       if (
         r.x < camX - pad ||
@@ -6604,14 +7924,29 @@ export class TopDownXianxiaEngine {
 
   private drawLocalPlayer(ctx: CanvasRenderingContext2D): void {
     const p = this.player;
+    // Nguyên Anh Xuất Khiếu: renders glowing miniature Chibi Spirit flying rapidly!
+    if (this.nascentSoulActive) {
+      drawNascentSoulSpirit(ctx, p.x, p.y, this.worldTime, Math.max(0, this.nascentSoulTimer / NASCENT_SOUL_DURATION));
+      return;
+    }
+
     const appearance = getAppearanceForSect(this.sectId, this.realmLevel);
+    if (this.kimDanGrade && this.realmLevel >= 2) {
+      appearance.auraPrimary = KIM_DAN_GRADES[this.kimDanGrade].auraColor;
+      appearance.auraSecondary = KIM_DAN_GRADES[this.kimDanGrade].secondaryColor;
+    }
     const actionProgress =
       p.animDuration > 0 && p.animTimer > 0
         ? Math.max(0, Math.min(1, 1 - p.animTimer / p.animDuration))
         : 0;
 
-    // 1. Towering Semi-Transparent Dharma Avatar (Pháp Tướng Thiên Địa) behind cultivator!
-    if (p.domainTimer > 0) {
+    // 0. Hóa Thần+ Realm Suppression Pressure Aura beneath feet (Uy Áp Cảnh Giới)
+    if (hasRealmSuppressionAura(this.realmLevel, this.hasAscended)) {
+      drawRealmSuppressionRing(ctx, p.x, p.y, this.worldTime, appearance.auraPrimary);
+    }
+
+    // 1. Towering Semi-Transparent Dharma Avatar (Pháp Tướng Thiên Địa) — unlocked at Hóa Thần+ / Tán Tiên!
+    if (p.domainTimer > 0 && hasDharmaAvatarUnlocked(this.realmLevel, this.hasAscended)) {
       const dharmaAlpha = Math.min(1, p.domainTimer / 0.55);
       const swingProg = p.dharmaSwingTimer > 0 ? Math.max(0, Math.min(1, 1 - p.dharmaSwingTimer / 0.38)) : 0;
       drawDharmaAvatar(
@@ -6751,15 +8086,21 @@ export class TopDownXianxiaEngine {
     ctx.ellipse(e.x, e.y + 2, e.radius * 0.9, e.radius * 0.42, 0, 0, Math.PI * 2);
     ctx.fill();
 
-    if (e.isBoss) {
+    if (e.isBoss || e.isHeartDemon || e.isElite) {
       ctx.save();
       ctx.translate(Math.round(e.x), Math.round(e.y));
       ctx.scale(1, 0.65);
       ctx.globalCompositeOperation = 'lighter';
-      ctx.strokeStyle = e.bossRoarTimer > 0 ? '#facc15' : this.zoneConfig.bossAltarColor;
-      ctx.lineWidth = e.bossRoarTimer > 0 ? 3.5 : 2.5;
+      ctx.strokeStyle = e.isHeartDemon
+        ? '#d946ef'
+        : e.isElite && !e.isBoss
+          ? '#facc15'
+          : e.bossRoarTimer > 0
+            ? '#facc15'
+            : this.zoneConfig.bossAltarColor;
+      ctx.lineWidth = e.isBoss ? (e.bossRoarTimer > 0 ? 3.5 : 2.5) : 2.2;
       ctx.beginPath();
-      ctx.arc(0, 0, 42 + Math.sin(this.worldTime * 5) * 4, 0, Math.PI * 2);
+      ctx.arc(0, 0, (e.isBoss ? 42 : 24) + Math.sin(this.worldTime * 5) * 3, 0, Math.PI * 2);
       ctx.stroke();
       ctx.restore();
     }
@@ -6815,6 +8156,9 @@ export class TopDownXianxiaEngine {
     }
     if (e.talismanSealTimer > 0) {
       drawImmobilizeSealGlyph(ctx, e.x, e.y, e.radius, this.worldTime, e.rootTimer > 0);
+    }
+    if (e.isFearSuppressed) {
+      drawFearIcon(ctx, e.x, e.y, e.radius, this.worldTime);
     }
 
     // Compact Monster HP bar (shown when Boss, damaged, or recently hit)
@@ -7162,18 +8506,25 @@ export class TopDownXianxiaEngine {
     const sect = getSectConfig(this.sectId);
     const realm = getRealmConfig(this.realmLevel);
     const nextRealm = getNextRealmConfig(this.realmLevel);
-    const derived = getDerivedPlayerStats(this.realmLevel, this.upgrades, this.sectId);
+    const derived = this.getPlayerDerived();
+    const manEff = this.getManualEffects();
+    const rootCfg = getSpiritRootConfig(this.spiritRoot);
     const region = getRegionAt(p.x, p.y, this.zoneId);
-    const remotes = this.network.getRemotePlayers();
+    const remotes = this.inSecretRealm ? [] : this.network.getRemotePlayers();
     const boss = this.enemies.find((e) => e.isBoss);
     const lockedTarget = this.findNearestHostileEnemy(350);
     const nearDock =
+      !this.inSecretRealm &&
       Math.hypot(p.x - this.zoneConfig.dockPosition.x, p.y - this.zoneConfig.dockPosition.y) <= 185;
 
     const mSwords = getSectSkillMeta(this.sectId, 'swords');
     const mRain = getSectSkillMeta(this.sectId, 'sword_rain');
     const mChain = getSectSkillMeta(this.sectId, 'thunder_chain');
     const mUlt = getSectSkillMeta(this.sectId, 'taiji_domain');
+
+    const mpSwords = Math.max(4, Math.round(SKILL_MP_COSTS.swords * manEff.mpCostMult));
+    const mpRain = Math.max(6, Math.round(SKILL_MP_COSTS.sword_rain * manEff.mpCostMult));
+    const mpChain = Math.max(5, Math.round(SKILL_MP_COSTS.thunder_chain * manEff.mpCostMult));
 
     const skills: SkillSlotSnapshot[] = [
       {
@@ -7182,8 +8533,8 @@ export class TopDownXianxiaEngine {
         shortName: mSwords.shortName,
         cooldown: Number(p.cdSwords.toFixed(1)),
         maxCooldown: SKILL_COOLDOWNS.swords,
-        mpCost: SKILL_MP_COSTS.swords,
-        ready: p.cdSwords <= 0 && p.mp >= SKILL_MP_COSTS.swords,
+        mpCost: mpSwords,
+        ready: p.cdSwords <= 0 && p.mp >= mpSwords,
         unlocked: isSkillUnlocked('swords', this.realmLevel),
         unlockRealm: 'Luyện Khí',
       },
@@ -7193,8 +8544,8 @@ export class TopDownXianxiaEngine {
         shortName: mRain.shortName,
         cooldown: Number(p.cdSwordRain.toFixed(1)),
         maxCooldown: SKILL_COOLDOWNS.sword_rain,
-        mpCost: SKILL_MP_COSTS.sword_rain,
-        ready: isSkillUnlocked('sword_rain', this.realmLevel) && p.cdSwordRain <= 0 && p.mp >= SKILL_MP_COSTS.sword_rain,
+        mpCost: mpRain,
+        ready: isSkillUnlocked('sword_rain', this.realmLevel) && p.cdSwordRain <= 0 && p.mp >= mpRain,
         unlocked: isSkillUnlocked('sword_rain', this.realmLevel),
         unlockRealm: 'Trúc Cơ',
       },
@@ -7204,8 +8555,8 @@ export class TopDownXianxiaEngine {
         shortName: mChain.shortName,
         cooldown: Number(p.cdThunder.toFixed(1)),
         maxCooldown: SKILL_COOLDOWNS.thunder_chain,
-        mpCost: SKILL_MP_COSTS.thunder_chain,
-        ready: p.cdThunder <= 0 && p.mp >= SKILL_MP_COSTS.thunder_chain,
+        mpCost: mpChain,
+        ready: p.cdThunder <= 0 && p.mp >= mpChain,
         unlocked: isSkillUnlocked('thunder_chain', this.realmLevel),
         unlockRealm: 'Luyện Khí',
       },
@@ -7223,21 +8574,43 @@ export class TopDownXianxiaEngine {
       },
     ];
 
-    const minimapDots: MinimapDot[] = [
-      { x: Math.round(p.x / 16) * 16, y: Math.round(p.y / 16) * 16, kind: 'player' },
-      { x: this.zoneConfig.dockPosition.x, y: this.zoneConfig.dockPosition.y, kind: 'dock' },
-      ...this.zoneConfig.npcs.map((n) => ({ x: n.x, y: n.y, kind: 'npc' as const })),
-      ...remotes
-        .filter((r) => r.respawnTimer <= 0)
-        .map((r) => ({ x: Math.round(r.x / 20) * 20, y: Math.round(r.y / 20) * 20, kind: 'remote' as const })),
-      ...this.enemies
-        .filter((e) => e.alive)
-        .map((e) => ({
-          x: Math.round(e.x / 20) * 20,
-          y: Math.round(e.y / 20) * 20,
-          kind: e.isBoss ? ('boss' as const) : ('enemy' as const),
-        })),
-    ];
+    const minimapDots: MinimapDot[] = this.inSecretRealm
+      ? [
+          { x: Math.round(p.x / 8) * 8, y: Math.round(p.y / 8) * 8, kind: 'player' },
+          { x: SECRET_REALM_SIZE * 0.5, y: SECRET_REALM_SIZE - 140, kind: 'exit' },
+          ...this.secretRealmChests
+            .filter((c) => !c.opened)
+            .map((c) => ({ x: c.x, y: c.y, kind: 'chest' as const })),
+          ...this.enemies
+            .filter((e) => e.alive)
+            .map((e) => ({ x: Math.round(e.x / 12) * 12, y: Math.round(e.y / 12) * 12, kind: 'boss' as const })),
+        ]
+      : [
+          { x: Math.round(p.x / 16) * 16, y: Math.round(p.y / 16) * 16, kind: 'player' },
+          { x: this.zoneConfig.dockPosition.x, y: this.zoneConfig.dockPosition.y, kind: 'dock' },
+          ...this.zoneConfig.npcs.map((n) => ({ x: n.x, y: n.y, kind: 'npc' as const })),
+          ...getZoneRelicSpots(this.zoneId)
+            .filter((r) => (this.relicRespawns.get(r.id) ?? 0) <= 0)
+            .map((r) => ({ x: r.x, y: r.y, kind: 'relic' as const })),
+          ...(this.activeRift ? [{ x: this.activeRift.x, y: this.activeRift.y, kind: 'rift' as const }] : []),
+          ...remotes
+            .filter((r) => r.respawnTimer <= 0)
+            .map((r) => ({ x: Math.round(r.x / 20) * 20, y: Math.round(r.y / 20) * 20, kind: 'remote' as const })),
+          ...this.enemies
+            .filter((e) => e.alive)
+            .map((e) => ({
+              x: Math.round(e.x / 20) * 20,
+              y: Math.round(e.y / 20) * 20,
+              kind: e.isBoss || e.isHeartDemon ? ('boss' as const) : ('enemy' as const),
+            })),
+        ];
+
+    const nearbyRelicObj = this.findNearbyReadyRelic();
+    const nearSecretChestObj = this.inSecretRealm
+      ? this.secretRealmChests.find((c) => !c.opened && Math.hypot(c.x - p.x, c.y - p.y) <= 90) ?? null
+      : null;
+    const nearSecretExit =
+      this.inSecretRealm && Math.hypot(p.x - SECRET_REALM_SIZE * 0.5, p.y - (SECRET_REALM_SIZE - 140)) <= 115;
 
     const snapshot: HudSnapshot = {
       phase: this.phase,
@@ -7267,18 +8640,18 @@ export class TopDownXianxiaEngine {
       mpPills: this.mpPills,
       combatMode: this.combatMode,
       zoneId: this.zoneId,
-      zoneName: this.zoneConfig.name,
+      zoneName: this.inSecretRealm ? 'Bí Cảnh Không Gian' : this.zoneConfig.name,
       regionId: region.id,
-      regionName: region.name,
-      isSafeZone: region.isSafeZone,
+      regionName: this.inSecretRealm ? 'Đấu Trường Bí Cảnh' : region.name,
+      isSafeZone: this.inSecretRealm ? false : region.isSafeZone,
       nearDock,
       playerX: Math.round(p.x / 16) * 16,
       playerY: Math.round(p.y / 16) * 16,
-      worldWidth: this.map.width,
-      worldHeight: this.map.height,
+      worldWidth: this.inSecretRealm ? SECRET_REALM_SIZE : this.map.width,
+      worldHeight: this.inSecretRealm ? SECRET_REALM_SIZE : this.map.height,
       onlineCount: remotes.length + 1,
       dashCooldown: Number(p.cdDash.toFixed(1)),
-      dashMaxCooldown: SKILL_COOLDOWNS.dash,
+      dashMaxCooldown: Number((SKILL_COOLDOWNS.dash * manEff.dashCdMult).toFixed(2)),
       skills,
       domainActive: p.domainTimer > 0,
       domainTimer: Number(p.domainTimer.toFixed(1)),
@@ -7294,7 +8667,7 @@ export class TopDownXianxiaEngine {
       petKind: this.petKind,
       petName: getPetConfig(this.petKind).name,
       targetName: lockedTarget?.name ?? null,
-      nearbyNpc: this.findNearbyNpc(),
+      nearbyNpc: this.inSecretRealm ? null : this.findNearbyNpc(),
       activeNpcRole: this.activeNpcRole,
       quests: this.quests.map((q) => ({ ...q })),
       upgrades: getShopUpgrades(this.upgrades, this.spiritStones),
@@ -7319,6 +8692,7 @@ export class TopDownXianxiaEngine {
       monstersSlain: this.monstersSlain,
       damageBonusPct: Math.round((derived.attackMult - 1) * 100),
       nearbyResource: (() => {
+        if (this.inSecretRealm) return null;
         const nr = this.findNearbyReadyResource();
         return nr ? { id: nr.id, kind: nr.kind, name: nr.name } : null;
       })(),
@@ -7328,9 +8702,9 @@ export class TopDownXianxiaEngine {
       gatheringName: this.gatheringNodeId
         ? this.map.resources.find((r) => r.id === this.gatheringNodeId)?.name ?? null
         : null,
-      inPlazaFormation: this.isPlayerInPlazaFormation(),
-      inAscensionAltar: this.isPlayerInAscensionAltar(),
-      nearDescentPortal: this.isPlayerNearDescentPortal(),
+      inPlazaFormation: !this.inSecretRealm && this.isPlayerInPlazaFormation(),
+      inAscensionAltar: !this.inSecretRealm && this.isPlayerInAscensionAltar(),
+      nearDescentPortal: !this.inSecretRealm && this.isPlayerNearDescentPortal(),
       isAscending: this.ascensionRitualActive,
       ascensionProgress: this.ascensionRitualActive
         ? Number(Math.min(1, this.ascensionRitualTimer / 3.5).toFixed(2))
@@ -7338,7 +8712,7 @@ export class TopDownXianxiaEngine {
       hasAscended: this.hasAscended,
       immortalTitle: this.hasAscended ? 'Tán Tiên' : null,
       dpsMeter: (() => {
-        if (this.dpsSteleHits.length === 0 || this.worldTime - this.dpsLastHitTime > 8.0) {
+        if (this.inSecretRealm || this.dpsSteleHits.length === 0 || this.worldTime - this.dpsLastHitTime > 8.0) {
           return null;
         }
         const stats = computeRollingDps(this.dpsSteleHits, this.worldTime, DPS_WINDOW_SECONDS);
@@ -7350,6 +8724,76 @@ export class TopDownXianxiaEngine {
           hits: stats.hitCount,
         };
       })(),
+      // Pillar 1
+      canFly: canUseFlight(this.realmLevel, this.hasAscended),
+      hasDharmaAvatar: hasDharmaAvatarUnlocked(this.realmLevel, this.hasAscended),
+      kimDanGrade: this.kimDanGrade,
+      kimDanGradeName: this.kimDanGrade ? KIM_DAN_GRADES[this.kimDanGrade].name : null,
+      breakthroughPills: this.breakthroughPills,
+      breakthroughPillCost: BREAKTHROUGH_PILL_COST,
+      envResistPills: this.envResistPills,
+      envResistPillCost: ENV_RESIST_PILL_COST,
+      envResistTimer: Math.ceil(this.envResistTimer),
+      qiDeviationTimer: Math.ceil(this.qiDeviationTimer),
+      nascentSoulActive: this.nascentSoulActive,
+      nascentSoulTimer: Number(this.nascentSoulTimer.toFixed(1)),
+      nascentSoulCooldown: Math.ceil(this.nascentSoulCooldown),
+      heartDemonActive: this.heartDemonEnemyId !== null,
+      // Pillar 2
+      nearbyRelic: nearbyRelicObj
+        ? { id: nearbyRelicObj.id, name: nearbyRelicObj.name, kind: nearbyRelicObj.kind }
+        : null,
+      relicProgress: this.exploringRelicId
+        ? Number(Math.min(1, this.relicTimer / RELIC_EXPLORE_DURATION).toFixed(2))
+        : 0,
+      exploringRelicName: this.exploringRelicId
+        ? getZoneRelicSpots(this.zoneId).find((r) => r.id === this.exploringRelicId)?.name ?? null
+        : null,
+      activeRift: this.activeRift
+        ? {
+            x: Math.round(this.activeRift.x),
+            y: Math.round(this.activeRift.y),
+            timeLeft: Math.ceil(this.activeRift.timeLeft),
+          }
+        : null,
+      nearRift: Boolean(
+        !this.inSecretRealm &&
+          this.activeRift &&
+          Math.hypot(p.x - this.activeRift.x, p.y - this.activeRift.y) <= 125
+      ),
+      inSecretRealm: this.inSecretRealm,
+      secretRealmElitesLeft: this.inSecretRealm ? this.enemies.filter((e) => e.alive).length : 0,
+      secretRealmChestsLeft: this.inSecretRealm ? this.secretRealmChests.filter((c) => !c.opened).length : 0,
+      nearSecretChest: nearSecretChestObj ? { id: nearSecretChestObj.id, name: nearSecretChestObj.name } : null,
+      nearSecretExit,
+      activeEncounter: this.activeEncounter
+        ? {
+            eventId: this.activeEncounter.id,
+            title: this.activeEncounter.title,
+            badge: this.activeEncounter.badge,
+            description: this.activeEncounter.description,
+            choices: this.activeEncounter.choices.map((c) => ({ ...c })),
+          }
+        : null,
+      activeEnvHazard: this.activeEnvHazard
+        ? {
+            kind: this.activeEnvHazard.kind,
+            name: this.activeEnvHazard.name,
+            description: this.activeEnvHazard.description,
+            vignetteColor: this.activeEnvHazard.vignetteColor,
+          }
+        : null,
+      // Pillar 3
+      spiritRoot: this.spiritRoot,
+      spiritRootName: rootCfg.name,
+      spiritRootRarityLabel: rootCfg.rarityLabel,
+      spiritRootColor: rootCfg.color,
+      spiritRootDesc: rootCfg.description,
+      baseLuck: this.baseLuck,
+      totalLuck: this.getTotalLuck(),
+      ownedManuals: [...this.ownedManuals],
+      equippedManuals: [...this.equippedManuals],
+      spiritRootWashCount: this.spiritRootWashCount,
     };
 
     const hash = JSON.stringify(snapshot);
