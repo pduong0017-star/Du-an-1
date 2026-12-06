@@ -340,16 +340,49 @@ export class XianxiaAudio {
     const now = ctx.currentTime;
     const notes = [523.25, 659.25, 783.99];
     notes.forEach((n, i) => {
+      const t = now + i * 0.05;
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(n, now + i * 0.05);
-      gain.gain.setValueAtTime(0.09, now + i * 0.05);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.3);
+      osc.frequency.setValueAtTime(n, t);
+      gain.gain.setValueAtTime(0.09, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.3);
       osc.connect(gain);
       gain.connect(ctx.destination);
-      osc.start(now + i * 0.05);
-      osc.stop(now + 0.32);
+      osc.start(t);
+      osc.stop(t + 0.32);
     });
+  }
+
+  public playBossRoar(): void {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+    const now = ctx.currentTime;
+
+    // Deep ominous beast/ancient-guardian roar (dual detuned sawtooth growl + sub drop)
+    const sub = ctx.createOscillator();
+    const subGain = ctx.createGain();
+    sub.type = 'sawtooth';
+    sub.frequency.setValueAtTime(this.pitchJitter(145, 0.04), now);
+    sub.frequency.exponentialRampToValueAtTime(42, now + 0.52);
+    subGain.gain.setValueAtTime(0.001, now);
+    subGain.gain.linearRampToValueAtTime(0.2, now + 0.04);
+    subGain.gain.exponentialRampToValueAtTime(0.001, now + 0.56);
+    sub.connect(subGain);
+    subGain.connect(ctx.destination);
+    sub.start(now);
+    sub.stop(now + 0.58);
+
+    const growl = ctx.createOscillator();
+    const growlGain = ctx.createGain();
+    growl.type = 'triangle';
+    growl.frequency.setValueAtTime(this.pitchJitter(240, 0.05), now + 0.02);
+    growl.frequency.exponentialRampToValueAtTime(68, now + 0.44);
+    growlGain.gain.setValueAtTime(0.14, now + 0.02);
+    growlGain.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+    growl.connect(growlGain);
+    growlGain.connect(ctx.destination);
+    growl.start(now + 0.02);
+    growl.stop(now + 0.5);
   }
 }
